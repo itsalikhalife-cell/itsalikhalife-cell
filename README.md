@@ -1,4 +1,8 @@
-<p><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/chart-dark.svg"><img alt="Ali Khalife's GitHub contributions as a weekly candlestick chart" src="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/chart-light.svg" width="100%"></picture></p>
+<p><a href="https://x.com/ceokhalife"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/social-x-dark.svg"><img alt="X @ceokhalife" src="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/social-x-light.svg" height="32"></picture></a>
+<a href="https://www.instagram.com/ceokhalifa/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/social-instagram-dark.svg"><img alt="Instagram @ceokhalifa" src="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/social-instagram-light.svg" height="32"></picture></a>
+<a href="https://www.ceokhalifa.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/social-website-dark.svg"><img alt="ceokhalifa.com" src="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/social-website-light.svg" height="32"></picture></a></p>
+
+<p><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/forest-dark.svg"><img alt="Ali Khalife's GitHub contributions as a forest" src="https://raw.githubusercontent.com/itsalikhalife-cell/itsalikhalife-cell/output/forest-light.svg" width="100%"></picture></p>
 
 ## Hey, I'm Ali 👋
 
