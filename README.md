@@ -14,6 +14,10 @@
 - **Co-founder @ [FunFit](https://funfit.ai/):** a gamified fitness app with 16,000+ downloads in its first three months.
 - **[The Trader Signal](https://thetradersignal.com/):** a fully transparent AI trading book with 12 agents debating every trade.
 
+**🎮 Currently building [GTA6IRL.COM](https://gta6irl.com/)** with the [Arab team](https://www.youtube.com/@Arab) — 72M views between Nov 19 and Dec 6, 2026.
+
+[![Why I Spent $400,000 to Play Grand Theft Auto VI](https://i.ytimg.com/vi/bdQQSzAVGGA/hqdefault.jpg)](https://youtu.be/bdQQSzAVGGA)
+
 Most of my work lives in private repos, here's some of what I built:
 
 - **[Play World Map](https://playworldmap.com/):** a real-world, map-based game with its own API, world builder, and early-access site.
