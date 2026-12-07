@@ -6,7 +6,7 @@
 
 ## Hey, I'm Ali 👋
 
-21 years old Entrepreneur. Self-taught. Building from southern Lebanon.
+21 years old Entrepreneur.
 
 [ceokhalifa.com](https://www.ceokhalifa.com) · [X](https://x.com/ceokhalife) · [Instagram](https://www.instagram.com/ceokhalifa/)
 
@@ -14,7 +14,7 @@
 - **Co-founder @ [FunFit](https://funfit.ai/):** a gamified fitness app with 16,000+ downloads in its first three months.
 - **[The Trader Signal](https://thetradersignal.com/):** a fully transparent AI trading book with 12 agents debating every trade.
 
-Most of my work lives in private repos — here's some of what I built:
+Most of my work lives in private repos, here's some of what I built:
 
 - **[Play World Map](https://playworldmap.com/):** a real-world, map-based game with its own API, world builder, and early-access site.
 - **[Khalife Medical Center](https://www.khalifemedicalcenter.com/en):** website and digital presence for the medical center.
