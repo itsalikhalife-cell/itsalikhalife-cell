@@ -1,10 +1,15 @@
 // Draws the contribution forest: one tree for each day of the current calendar year, in light and
 // dark, plus the social pills that sit above it. Published to the output branch by
 // .github/workflows/chart.yml. Run with LOGIN and GITHUB_TOKEN set.
-// A snake eats the forest, then the trees grow back. The timing lives in a <style> block inside
-// the SVG (CSS @keyframes), and the snake itself is SMIL animateMotion. Both run when GitHub
-// shows the file in an <img>. The loop is 17.9s: eat across the grid, hold it empty, regrow.
+// A Platane/snk snake eats the forest, then the trees grow back. The route is that project's
+// solver (snk-solver.mjs). Consecutive cells that are not orthogonally adjacent get the cells
+// in between filled in, so the head moves one cell per frame. Frame i is drawn from path[i]
+// alone: the head is that cell, and a tree is still on screen only when its cell is not among
+// path[0..i]. pack-forest.py turns those PNGs into the GIFs the README embeds.
+import { spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
+import sharp from 'sharp';
+import { createEmptyGrid, createSnakeFromCells, getBestRoute, getHeadX, getHeadY, setColor } from './snk-solver.mjs';
 
 const LOGIN = process.env.LOGIN;
 const TOKEN = process.env.GITHUB_TOKEN;
@@ -20,12 +25,9 @@ const LABEL_X = 32;
 const LABEL_Y = 156;
 const CARD_H = 174;
 const CARD_R = 16;
-// One loop. The snake crosses every cell in the first EAT seconds, the grid stays empty, then
-// the trees bounce back, staggered by week, just before the loop restarts.
-const CYCLE = 17.9;
-const EAT = 8;
-const REGROW_AT = 0.9;
-const REGROW_SPAN = 0.055;
+// One solver cell per frame at 30fps. After the path, the card is empty for 1.5s, then the
+// forest is back for 1s, and the GIF loops.
+const STEP = 1 / 30;
 
 // Six steps from a faint sapling to a tall saturated crown. Thresholds are percentiles of this
 // year's active days, so the whole gradient shows up however the year is shaped.
@@ -198,7 +200,94 @@ function treeSymbol(level) {
     </symbol>`;
 }
 
-function forest({ weeks, year, total }, themeName) {
+// Platane's snake4 starts just above the grid, head on the left, body trailing right.
+// Platane's snake4 starts just above the grid, head on the left, body trailing right.
+function solverHeads(weeks, levelOf, todayISO) {
+	if (solverHeads.cache) return solverHeads.cache;
+	const grid = createEmptyGrid(weeks.length, 7);
+	const trees = [];
+	for (let x = 0; x < weeks.length; x++) {
+		for (let y = 0; y < 7; y++) {
+			const day = weeks[x][y];
+			if (!day || day.count <= 0 || day.date > todayISO) continue;
+			setColor(grid, x, y, levelOf(day.count));
+			trees.push({ x, y, date: day.date });
+		}
+	}
+	const snake = createSnakeFromCells([
+		{ x: 0, y: -1 },
+		{ x: 1, y: -1 },
+		{ x: 2, y: -1 },
+		{ x: 3, y: -1 },
+	]);
+	const chain = getBestRoute(grid, snake);
+	const heads = chain.map((step) => ({ x: getHeadX(step), y: getHeadY(step) }));
+	solverHeads.cache = { heads, trees };
+	return solverHeads.cache;
+}
+
+// Orthogonal walk. Every step changes column or row by exactly 1, never both, never more.
+function walk(from, to) {
+	const cells = [];
+	let col = from.col;
+	let row = from.row;
+	const sx = Math.sign(to.col - col);
+	const sy = Math.sign(to.row - row);
+	while (col !== to.col) {
+		col += sx;
+		cells.push({ col, row });
+	}
+	while (row !== to.row) {
+		row += sy;
+		cells.push({ col, row });
+	}
+	return cells;
+}
+
+function connectedPath(heads) {
+	const path = [{ col: heads[0].x, row: heads[0].y }];
+	for (let i = 1; i < heads.length; i++) {
+		const next = { col: heads[i].x, row: heads[i].y };
+		const prev = path[path.length - 1];
+		if (prev.col === next.col && prev.row === next.row) continue;
+		path.push(...walk(prev, next));
+	}
+	for (let i = 1; i < path.length; i++) {
+		const dx = Math.abs(path[i].col - path[i - 1].col);
+		const dy = Math.abs(path[i].row - path[i - 1].row);
+		if (dx + dy !== 1) throw new Error(`path jump at ${i}: ${path[i - 1].col},${path[i - 1].row} -> ${path[i].col},${path[i].row}`);
+	}
+	return path;
+}
+
+function sceneSvg({ width, theme, defs, stubs, treeMarkup, snake, debugMarkup, label }) {
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${CARD_H}" viewBox="0 0 ${width} ${CARD_H}" font-family="${FONT}">
+  <defs>${defs}<clipPath id="card"><rect width="${width}" height="${CARD_H}" rx="${CARD_R}"/></clipPath></defs>
+  <rect width="${width}" height="${CARD_H}" rx="${CARD_R}" fill="${theme.card}"/>
+  <g clip-path="url(#card)">
+    ${stubs}
+    ${treeMarkup}
+    ${snake}
+    ${debugMarkup}
+    <text x="${LABEL_X}" y="${LABEL_Y}" font-size="16" fill="${theme.ink}">${esc(label)}</text>
+  </g>
+  <rect x=".5" y=".5" width="${width - 1}" height="${CARD_H - 1}" rx="${CARD_R - 0.5}" fill="none" stroke="${theme.stroke}" stroke-opacity="${theme.strokeOpacity}"/>
+</svg>`;
+}
+
+function snakeMarkup(cells, ink) {
+	let marks = '';
+	cells.forEach((cell, index) => {
+		const t = cells.length === 1 ? 1 : index / (cells.length - 1);
+		const radius = 3.15 + t * 3.15;
+		const fill = index === cells.length - 1 ? '#3ee25f' : `hsl(${(122 - t * 10).toFixed(0)},64%,${(76 - t * 30).toFixed(0)}%)`;
+		marks += `<circle cx="${n1(cell.x)}" cy="${n1(cell.y)}" r="${n1(radius)}" fill="${fill}" stroke="${ink}" stroke-opacity="0.14" stroke-width="0.55"/>`;
+	});
+	return marks;
+}
+
+// Frame i shows the head on path[i]. A tree is drawn only when its cell has not yet appeared in path[0..i].
+async function renderTheme(sharp, { weeks, year, total, path, trees, firstVisit, themeName, debug, dir }) {
 	const theme = THEMES[themeName];
 	const cols = weeks.length;
 	const width = Math.round((CENTER0 + (cols - 1) * CELL + 13 / 2 + (CENTER0 - 13 / 2)) * 10) / 10;
@@ -212,99 +301,101 @@ function forest({ weeks, year, total }, themeName) {
 		if (!cache.has(count)) cache.set(count, levelFor(count, positive));
 		return cache.get(count);
 	};
-
 	const cx = (col) => CENTER0 + col * CELL;
 	const groundY = (row) => GROUND0 + row * CELL;
-	// The snake runs through the crown, a fixed height above each trunk.
-	const cy = (row) => groundY(row) - 7.2;
-	// Down a column, step right, up the next. Every cell, not only the planted ones.
-	const route = [{ x: cx(0) - CELL * 1.6, y: cy(0) }];
-	for (let col = 0; col < cols; col++) {
-		const order = col % 2 === 0 ? [0, 1, 2, 3, 4, 5, 6] : [6, 5, 4, 3, 2, 1, 0];
-		for (const row of order) route.push({ col, row, x: cx(col), y: cy(row) });
+	const cellY = (row) => groundY(row) - CELL * (18.55 / 20 - 0.5);
+	for (const cell of path) {
+		cell.x = cx(cell.col);
+		cell.y = cellY(cell.row);
 	}
-	const last = route.at(-1);
-	route.push({ x: last.x + CELL * 1.8, y: last.y });
-	const step = EAT / (route.length - 1);
-	const arrival = new Map();
-	route.forEach((point, i) => {
-		if (point.col == null) return;
-		arrival.set(`${point.col}:${point.row}`, i * step);
-	});
-
+	const defs = LEVELS.map((level, index) => (level ? treeSymbol(index) : '')).join('');
+	const todayISO = new Date().toISOString().slice(0, 10);
 	let stubs = '';
-	let trees = '';
-	const frames = [];
-	let eaten = 0;
+	const treeBits = [];
 	weeks.forEach((week, col) => {
 		week.forEach((day, row) => {
 			if (!day) return;
 			const ground = groundY(row);
-			stubs += `<ellipse cx="${n1(cx(col))}" cy="${n1(ground)}" rx="3.35" ry="1.7" fill="${theme.stub}"><title>${day.date}: ${day.count ? `${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}` : 'no contributions'}</title></ellipse>`;
-			if (day.count <= 0) return;
+			stubs += `<ellipse cx="${n1(cx(col))}" cy="${n1(ground)}" rx="3.35" ry="1.7" fill="${theme.stub}"/>`;
+			if (day.count <= 0 || day.date > todayISO) return;
 			const level = levelOf(day.count);
 			const size = LEVELS[level].size;
 			const y = ground - size * (18.55 / 20);
-			const at = arrival.get(`${col}:${row}`) ?? 0;
-			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.012;
-			const marks = [at, at + 0.09, regrow, regrow + 0.16, regrow + 0.32].map((t) => (t / CYCLE) * 100);
-			for (let i = 0; i < marks.length; i++) {
-				if (marks[i] <= (i ? marks[i - 1] : 0)) marks[i] = (i ? marks[i - 1] : 0) + 0.05;
-			}
-			const [a, b, c, d, e] = marks.map((p) => p.toFixed(2));
-			const name = `e${eaten++}`;
-			const around = (scale) =>
-				`translate(${n1(cx(col))}px,${n1(ground)}px) scale(${scale}) translate(-${n1(cx(col))}px,-${n1(ground)}px)`;
-			frames.push(
-				`@keyframes ${name}{0%,${a}%{transform:${around(1)}}${b}%,${c}%{transform:${around(0)}}${d}%{transform:${around(1.15)}}${e}%,100%{transform:${around(1)}}}`,
-			);
-			trees += `<g style="animation:${name} ${CYCLE}s linear infinite"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title><use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"/></g>`;
+			treeBits.push({
+				key: `${col},${row}`,
+				markup: `<use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"/>`,
+			});
 		});
 	});
-
-	// Head last so it paints in front. Each bead lags the one ahead of it on the same path.
-	const beads = [
-		{ r: 3.1, fill: '#b7e8c4', lag: 0.24 },
-		{ r: 3.45, fill: '#8fd9a2', lag: 0.2 },
-		{ r: 3.85, fill: '#67cc80', lag: 0.16 },
-		{ r: 4.25, fill: '#45c264', lag: 0.12 },
-		{ r: 4.7, fill: '#2eb652', lag: 0.08 },
-		{ r: 5.15, fill: '#22aa48', lag: 0.04 },
-		{ r: 5.7, fill: '#3ee25f', lag: 0 },
-	];
-	const path = route.map((p, i) => `${i ? 'L' : 'M'}${n1(p.x)},${n1(p.y)}`).join(' ');
-	const eatShare = (EAT / CYCLE).toFixed(4);
-	const snake = beads
-		.map(
-			(bead) =>
-				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.16" stroke-width="0.7" cx="-24" cy="${n1(cy(3))}"><animateMotion dur="${CYCLE}s" repeatCount="indefinite" begin="${bead.lag}s" calcMode="linear" keyPoints="0;1;1" keyTimes="0;${eatShare};1" path="${path}"/></circle>`,
-		)
-		.join('');
-	forest.snake = { cells: route.length, eaten };
-
 	const label = `${fmt(total)} contributions in ${year}`;
-	const defs = LEVELS.map((level, i) => (level ? treeSymbol(i) : '')).join('');
-	return `<svg xmlns="http://www.w3.org/2000/svg" width="${n1(width)}" height="${CARD_H}" viewBox="0 0 ${n1(width)} ${CARD_H}" font-family="${FONT}" role="img" aria-label="${esc(label)}">
-  <title>${esc(label)}</title>
-  <defs>
-    ${defs}
-    <clipPath id="card"><rect width="${n1(width)}" height="${CARD_H}" rx="${CARD_R}"/></clipPath>
-    <style>
-      text { font-variant-numeric: tabular-nums; }
-      .shadow { opacity: ${theme.shadow}; }
-      ${frames.join('')}
-    </style>
-  </defs>
-  <rect width="${n1(width)}" height="${CARD_H}" rx="${CARD_R}" fill="${theme.card}"/>
-  <g clip-path="url(#card)">
-    ${stubs}
-    ${trees}
-    ${snake}
-    <text x="${LABEL_X}" y="${LABEL_Y}" font-size="16" fill="${theme.ink}">${esc(label)}</text>
-  </g>
-  <rect x=".5" y=".5" width="${n1(width - 1)}" height="${CARD_H - 1}" rx="${CARD_R - 0.5}" fill="none" stroke="${theme.stroke}" stroke-opacity="${theme.strokeOpacity}"/>
-</svg>
-`;
+	const holdFrames = Math.round(1.5 / STEP);
+	const regrowFrames = Math.round(1 / STEP);
+	const frames = path.length + holdFrames + regrowFrames;
+	await mkdir(dir, { recursive: true });
+	const raster = async (svg, file) => {
+		const png = await sharp(Buffer.from(svg)).png().toBuffer();
+		await writeFile(file, png);
+	};
+	for (let i = 0; i < path.length; i++) {
+		const eaten = new Set();
+		for (let k = 0; k <= i; k++) {
+			const key = `${path[k].col},${path[k].row}`;
+			if (firstVisit.get(key) !== undefined && firstVisit.get(key) <= i) eaten.add(key);
+		}
+		const treeMarkup = treeBits.filter((bit) => !eaten.has(bit.key)).map((bit) => bit.markup).join('');
+		const body = [];
+		for (let k = 3; k >= 0; k--) if (path[i - k]) body.push(path[i - k]);
+		const head = path[i];
+		const headKey = `${head.col},${head.row}`;
+		let debugMarkup = '';
+		if (debug && firstVisit.get(headKey) === i) {
+			debugMarkup += `<rect x="${n1(head.x - 6)}" y="${n1(head.y - 6)}" width="12" height="12" fill="#ff1744"/>`;
+		}
+		if (debug) {
+			debugMarkup += `<rect x="${n1(head.x - CELL / 2)}" y="${n1(head.y - CELL / 2)}" width="${CELL}" height="${CELL}" fill="none" stroke="#00e5ff" stroke-width="2.4"/>`;
+		}
+		const svg = sceneSvg({
+			width,
+			theme,
+			defs,
+			stubs,
+			treeMarkup,
+			snake: snakeMarkup(body, theme.ink),
+			debugMarkup,
+			label,
+		});
+		await raster(svg, `${dir}/${String(i).padStart(4, '0')}.png`);
+		if (i === 0 || i % 200 === 0) console.log(`${themeName}${debug ? ' debug' : ''} frame ${i}/${frames}`);
+	}
+	const emptySvg = sceneSvg({
+		width,
+		theme,
+		defs,
+		stubs,
+		treeMarkup: '',
+		snake: '',
+		debugMarkup: '',
+		label,
+	});
+	const emptyPng = await sharp(Buffer.from(emptySvg)).png().toBuffer();
+	for (let h = 0; h < holdFrames; h++) {
+		await writeFile(`${dir}/${String(path.length + h).padStart(4, '0')}.png`, emptyPng);
+	}
+	const fullSvg = sceneSvg({
+		width,
+		theme,
+		defs,
+		stubs,
+		treeMarkup: treeBits.map((bit) => bit.markup).join(''),
+		snake: '',
+		debugMarkup: '',
+		label,
+	});
+	const fullPng = await sharp(Buffer.from(fullSvg)).png().toBuffer();
+	for (let r = 0; r < regrowFrames; r++) {
+		await writeFile(`${dir}/${String(path.length + holdFrames + r).padStart(4, '0')}.png`, fullPng);
+	}
+	return { frames, width };
 }
 
 function icon(name, ink) {
@@ -345,14 +436,75 @@ if (!LOGIN || !TOKEN) throw new Error('Set LOGIN and GITHUB_TOKEN');
 const { days, year } = await contributions(LOGIN);
 const weeks = calendar(year, days);
 const total = weeks.flat().reduce((sum, day) => sum + (day ? day.count : 0), 0);
+const positive = weeks
+	.flat()
+	.filter((d) => d && d.count > 0)
+	.map((d) => d.count)
+	.sort((a, b) => a - b);
+const levelCache = new Map();
+const levelOf = (count) => {
+	if (!levelCache.has(count)) levelCache.set(count, levelFor(count, positive));
+	return levelCache.get(count);
+};
+const todayISO = new Date().toISOString().slice(0, 10);
+const solved = solverHeads(weeks, levelOf, todayISO);
+const path = connectedPath(solved.heads);
+const treeSet = new Set(solved.trees.map((tree) => `${tree.x},${tree.y}`));
+const firstVisit = new Map();
+path.forEach((cell, index) => {
+	const key = `${cell.col},${cell.row}`;
+	if (treeSet.has(key) && !firstVisit.has(key)) firstVisit.set(key, index);
+});
+const missed = solved.trees.filter((tree) => !firstVisit.has(`${tree.x},${tree.y}`));
+if (missed.length) throw new Error(`path misses ${missed.length} trees, first ${missed[0].x},${missed[0].y}`);
 await mkdir(OUT, { recursive: true });
-for (const theme of ['light', 'dark']) {
-	await writeFile(`${OUT}/forest-${theme}.svg`, forest({ total, weeks, year }, theme));
-	for (const social of SOCIALS) {
+for (const social of SOCIALS) {
+	for (const theme of ['light', 'dark']) {
 		await writeFile(`${OUT}/${social.file}-${theme}.svg`, pill(social, theme));
 	}
 }
-const trees = weeks.flat().filter((day) => day && day.count > 0).length;
-console.log(
-	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, snake ${forest.snake.cells} cells`,
+const shared = { weeks, year, total, path, trees: solved.trees, firstVisit };
+const lightDir = '/tmp/forest-light-frames';
+const darkDir = '/tmp/forest-dark-frames';
+const debugDir = '/tmp/forest-debug-frames';
+const only = process.env.FOREST_ONLY || '';
+console.log(`Path ${path.length} cells, 4-connected, ${solved.trees.length} trees, one cell per frame`);
+if (process.env.FOREST_SOLVE_ONLY === '1') {
+	await writeFile(
+		`${OUT}/snake-debug.json`,
+		JSON.stringify({
+			cells: path.map((cell) => [cell.col, cell.row]),
+			trees: solved.trees.map((tree) => [tree.x, tree.y]),
+			first: [...firstVisit.entries()],
+		}),
+	);
+	process.exit(0);
+}
+if (only !== 'debug') {
+	await renderTheme(sharp, { ...shared, themeName: 'light', debug: false, dir: lightDir });
+	await renderTheme(sharp, { ...shared, themeName: 'dark', debug: false, dir: darkDir });
+	packGif(lightDir, `${OUT}/forest-light.gif`);
+	packGif(darkDir, `${OUT}/forest-dark.gif`);
+}
+if (only === 'debug' || process.env.FOREST_DEBUG === '1') {
+	await renderTheme(sharp, { ...shared, themeName: 'light', debug: true, dir: debugDir });
+}
+await writeFile(
+	`${OUT}/snake-debug.json`,
+	JSON.stringify({
+		cells: path.length,
+		trees: solved.trees.length,
+		step: STEP,
+		arrivals: solved.trees.map((tree) => ({
+			col: tree.x,
+			row: tree.y,
+			frame: firstVisit.get(`${tree.x},${tree.y}`),
+		})),
+	}),
 );
+console.log('Frames ready');
+
+function packGif(dir, out) {
+	const res = spawnSync('python3', ['pack-forest.py', dir, out], { stdio: 'inherit' });
+	if (res.status !== 0) throw new Error(`Could not pack ${out}`);
+}
