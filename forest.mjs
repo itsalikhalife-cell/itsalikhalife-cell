@@ -3,7 +3,7 @@
 // .github/workflows/chart.yml. Run with LOGIN and GITHUB_TOKEN set.
 // A Platane-style snake eats the forest, then the trees grow back. Tree timing is CSS @keyframes
 // inside the SVG, and the snake is SMIL animateMotion, so both run in GitHub's <img>. The loop is
-// 17.9s: the snake crosses every row, the grid stays empty, then the trees bounce back.
+// 17.9s: the snake walks each week top to bottom, the grid stays empty, then the trees bounce back.
 import { mkdir, writeFile } from 'node:fs/promises';
 
 const LOGIN = process.env.LOGIN;
@@ -221,17 +221,23 @@ function forest({ weeks, year, total }, themeName) {
 	const SHADOW = 18.55 / 20;
 	const cellX = cx;
 	const cellY = (row) => groundY(row) - CELL * (SHADOW - 0.5);
-	// Reading order, boustrophedon: left to right along a row, down one cell, right to left
-	// along the next. Every cell, not only the planted ones.
+	// Chronological order: each column is a week, Sunday at the top through Saturday at the
+	// bottom, then the next week. Stop on today's cell so the snake never enters future days.
+	// After that it climbs back up the same column and off the card, which only retraces days
+	// it already ate.
+	const todayISO = new Date().toISOString().slice(0, 10);
 	const route = [{ x: cellX(0) - CELL * 1.6, y: cellY(0) }];
-	for (let row = 0; row < 7; row++) {
-		const order = row % 2 === 0 ? [...Array(cols).keys()] : [...Array(cols).keys()].reverse();
-		for (const col of order) route.push({ col, row, x: cellX(col), y: cellY(row) });
+	let reachedToday = false;
+	for (let col = 0; col < cols && !reachedToday; col++) {
+		for (let row = 0; row < 7 && !reachedToday; row++) {
+			const day = weeks[col][row];
+			route.push({ col, row, x: cellX(col), y: cellY(row) });
+			if (day && day.date >= todayISO) reachedToday = true;
+		}
 	}
 	const last = route.at(-1);
-	// Park the whole body, tail included, past the card so the empty hold shows no snake.
-	const travel = Math.sign(last.x - route.at(-2).x) || 1;
-	route.push({ x: last.x + travel * (CELL * 2 + 80), y: last.y });
+	route.push({ x: last.x, y: -90 });
+	forest.snakeEnd = reachedToday ? todayISO : 'full-year';
 	// animateMotion keyPoints are fractions of path length, so arrival is distance, not point index.
 	const along = [0];
 	for (let i = 1; i < route.length; i++) {
@@ -371,5 +377,5 @@ for (const theme of ['light', 'dark']) {
 }
 const trees = weeks.flat().filter((day) => day && day.count > 0).length;
 console.log(
-	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, snake ${forest.snake.cells} cells`,
+	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, snake ${forest.snake.cells} cells through ${forest.snakeEnd}`,
 );
