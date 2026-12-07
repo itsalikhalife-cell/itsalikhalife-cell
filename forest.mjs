@@ -28,6 +28,8 @@ const CYCLE = 45;
 const EAT = 37;
 const LEAD_TIME = 0.7;
 const EXIT_TIME = 0.75;
+// How long the head stays centered on a tree after it arrives, so the pop is visibly under the head.
+const DWELL = 0.07;
 const REGROW_AT = 0.875;
 const REGROW_SPAN = 0.07;
 
@@ -321,6 +323,7 @@ function forest({ weeks, year, total }, themeName) {
 	const knots = solved.heads.map(place);
 	const last = knots[knots.length - 1];
 	knots.push({ x: last.x, y: cellY(solved.heads[solved.heads.length - 1].y - 7), col: last.col, row: -9 });
+	const firstEat = new Set();
 	const kind = solved.heads.slice(1).map((cell, i) => {
 		const prev = solved.heads[i];
 		const ax = cell.x - prev.x;
@@ -329,7 +332,11 @@ function forest({ weeks, year, total }, themeName) {
 		const by = i ? prev.y - solved.heads[i - 1].y : ay;
 		const turn = ax * bx + ay * by === 0;
 		const inside = cell.x >= 0 && cell.y >= 0 && cell.x < cols && cell.y < 7;
-		if (inside && treeAt.has(`${cell.x},${cell.y}`)) return turn ? 'tree-turn' : 'tree';
+		const key = `${cell.x},${cell.y}`;
+		if (inside && treeAt.has(key) && !firstEat.has(key)) {
+			firstEat.add(key);
+			return turn ? 'tree-turn' : 'tree';
+		}
 		if (!inside) return turn ? 'out-turn' : 'out';
 		return turn ? 'empty-turn' : 'empty';
 	});
@@ -348,17 +355,34 @@ function forest({ weeks, year, total }, themeName) {
 		return 0;
 	};
 	const weights = kind.map(weightOf);
+	const treeVisits = kind.filter((segmentKind) => segmentKind === 'tree' || segmentKind === 'tree-turn').length;
 	const flex = weights.reduce((sum, w) => sum + w, 0) || 1;
-	const flexBudget = EAT - EXIT_TIME - LEAD_TIME;
+	const flexBudget = Math.max(0.5, EAT - EXIT_TIME - LEAD_TIME - DWELL * treeVisits);
 	const times = [LEAD_TIME];
+	const incoming = [0];
 	let clock = LEAD_TIME;
 	for (let i = 0; i < kind.length; i++) {
-		clock += kind[i] === 'exit' ? EXIT_TIME : (weights[i] / flex) * flexBudget;
+		const dur = kind[i] === 'exit' ? EXIT_TIME : (weights[i] / flex) * flexBudget;
+		clock += dur;
 		times.push(clock);
+		incoming.push(dur);
+		if (kind[i] === 'tree' || kind[i] === 'tree-turn') clock += DWELL;
 	}
-	if (Math.abs(clock - EAT) > 0.05) throw new Error(`route clock ${clock} != eat ${EAT}`);
-	// Sit fully drawn at the entrance, then move, so the first trees are eaten in view.
-	const motion = [{ s: curve.knotLen[0], t: 0 }, ...times.map((t, i) => ({ s: curve.knotLen[i], t }))];
+	if (Math.abs(clock - EAT) > 0.08) {
+		throw new Error(
+			`route clock ${clock.toFixed(2)} != eat ${EAT} visits ${treeVisits} flex ${flexBudget.toFixed(2)} kinds ${kind.length}`,
+		);
+	}
+	// Pad the exit so the head has left before the empty hold, without shifting eat times.
+	const motion = [{ s: curve.knotLen[0], t: 0 }];
+	solved.heads.forEach((cell, i) => {
+		const s = curve.knotLen[i];
+		motion.push({ s, t: times[i] });
+		if (i > 0 && (kind[i - 1] === 'tree' || kind[i - 1] === 'tree-turn')) {
+			motion.push({ s, t: times[i] + DWELL });
+		}
+	});
+	motion.push({ s: curve.knotLen[knots.length - 1], t: times[times.length - 1] });
 	const arrival = new Map();
 	const arrivals = [];
 	const seenTree = new Set();
@@ -368,7 +392,7 @@ function forest({ weeks, year, total }, themeName) {
 		seenTree.add(key);
 		const point = place(cell);
 		const tree = solved.trees.find((item) => item.x === cell.x && item.y === cell.y);
-		arrival.set(`${cell.x}:${cell.y}`, times[i]);
+		arrival.set(`${cell.x}:${cell.y}`, { at: times[i], incoming: incoming[i] });
 		arrivals.push({ t: times[i], x: point.x, y: point.y, col: cell.x, row: cell.y, date: tree.date });
 	});
 	if (seenTree.size !== solved.trees.length) {
@@ -430,14 +454,16 @@ function forest({ weeks, year, total }, themeName) {
 			const level = levelOf(day.count);
 			const size = LEVELS[level].size;
 			const y = ground - size * (18.55 / 20);
-			const at = arrival.get(`${col}:${row}`);
-			if (at == null) {
+			const hit = arrival.get(`${col}:${row}`);
+			if (hit == null) {
 				trees += `<use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title></use>`;
 			} else {
-			// Gone exactly when the head reaches this center. The shrink is the one step into the cell,
-			// so trees ahead of the head are still whole.
+			// Scale hits 0 at the solver arrival, and the shrink fits inside the step that
+			// lands on this cell, so a tree never starts vanishing while the head is still elsewhere.
+			const at = hit.at;
+			const shrink = Math.min(0.04, Math.max(0.012, hit.incoming * 0.55));
 			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.028;
-			const marks = [Math.max(0, at - 0.09), at, regrow, regrow + 0.38, regrow + 0.75].map((t) => (t / CYCLE) * 100);
+			const marks = [Math.max(0, at - shrink), at, regrow, regrow + 0.38, regrow + 0.75].map((t) => (t / CYCLE) * 100);
 			for (let i = 0; i < marks.length; i++) {
 				if (marks[i] <= (i ? marks[i - 1] : 0)) marks[i] = (i ? marks[i - 1] : 0) + 0.05;
 			}
