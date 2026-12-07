@@ -1,4 +1,5 @@
 dist
+node_modules
 .vite
 preview.html
 preview.png
