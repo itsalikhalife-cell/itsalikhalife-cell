@@ -1,9 +1,9 @@
 // Draws the contribution forest: one tree for each day of the current calendar year, in light and
 // dark, plus the social pills that sit above it. Published to the output branch by
 // .github/workflows/chart.yml. Run with LOGIN and GITHUB_TOKEN set.
-// A snake eats the forest, then the trees grow back. The timing lives in a <style> block inside
-// the SVG (CSS @keyframes), and the snake itself is SMIL animateMotion. Both run when GitHub
-// shows the file in an <img>. The loop is 17.9s: eat across the grid, hold it empty, regrow.
+// A Platane-style snake eats the forest, then the trees grow back. Tree timing is CSS @keyframes
+// inside the SVG, and the snake is SMIL animateMotion, so both run in GitHub's <img>. The loop is
+// 17.9s: the snake crosses every row, the grid stays empty, then the trees bounce back.
 import { mkdir, writeFile } from 'node:fs/promises';
 
 const LOGIN = process.env.LOGIN;
@@ -217,14 +217,17 @@ function forest({ weeks, year, total }, themeName) {
 	const groundY = (row) => GROUND0 + row * CELL;
 	// The snake runs through the crown, a fixed height above each trunk.
 	const cy = (row) => groundY(row) - 7.2;
-	// Down a column, step right, up the next. Every cell, not only the planted ones.
+	// Reading order, boustrophedon: left to right along a row, down one cell, right to left
+	// along the next. Every cell, not only the planted ones.
 	const route = [{ x: cx(0) - CELL * 1.6, y: cy(0) }];
-	for (let col = 0; col < cols; col++) {
-		const order = col % 2 === 0 ? [0, 1, 2, 3, 4, 5, 6] : [6, 5, 4, 3, 2, 1, 0];
-		for (const row of order) route.push({ col, row, x: cx(col), y: cy(row) });
+	for (let row = 0; row < 7; row++) {
+		const order = row % 2 === 0 ? [...Array(cols).keys()] : [...Array(cols).keys()].reverse();
+		for (const col of order) route.push({ col, row, x: cx(col), y: cy(row) });
 	}
 	const last = route.at(-1);
-	route.push({ x: last.x + CELL * 1.8, y: last.y });
+	// Park the whole body, tail included, past the card so the empty hold shows no snake.
+	const travel = Math.sign(last.x - route.at(-2).x) || 1;
+	route.push({ x: last.x + travel * (CELL * 2 + 80), y: last.y });
 	const step = EAT / (route.length - 1);
 	const arrival = new Map();
 	route.forEach((point, i) => {
@@ -262,22 +265,25 @@ function forest({ weeks, year, total }, themeName) {
 		});
 	});
 
-	// Head last so it paints in front. Each bead lags the one ahead of it on the same path.
-	const beads = [
-		{ r: 3.1, fill: '#b7e8c4', lag: 0.24 },
-		{ r: 3.45, fill: '#8fd9a2', lag: 0.2 },
-		{ r: 3.85, fill: '#67cc80', lag: 0.16 },
-		{ r: 4.25, fill: '#45c264', lag: 0.12 },
-		{ r: 4.7, fill: '#2eb652', lag: 0.08 },
-		{ r: 5.15, fill: '#22aa48', lag: 0.04 },
-		{ r: 5.7, fill: '#3ee25f', lag: 0 },
-	];
+	// Overlapping circles, each a fraction of a cell behind the one in front, so they read as one
+	// tapered snake instead of separate dots. Tail is painted first; the head is last and largest.
+	const speed = ((route.length - 1) * CELL) / EAT;
+	const spacing = 5.2;
+	const beadCount = 12;
+	const beads = Array.from({ length: beadCount }, (_, i) => {
+		const t = i / (beadCount - 1);
+		return {
+			r: n1(3.15 + t * 2.55),
+			fill: i === beadCount - 1 ? '#3ee25f' : `hsl(${(118 - t * 8).toFixed(0)}, ${(62).toFixed(0)}%, ${(78 - t * 28).toFixed(0)}%)`,
+			lag: ((beadCount - 1 - i) * spacing) / speed,
+		};
+	});
 	const path = route.map((p, i) => `${i ? 'L' : 'M'}${n1(p.x)},${n1(p.y)}`).join(' ');
 	const eatShare = (EAT / CYCLE).toFixed(4);
 	const snake = beads
 		.map(
 			(bead) =>
-				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.16" stroke-width="0.7" cx="-24" cy="${n1(cy(3))}"><animateMotion dur="${CYCLE}s" repeatCount="indefinite" begin="${bead.lag}s" calcMode="linear" keyPoints="0;1;1" keyTimes="0;${eatShare};1" path="${path}"/></circle>`,
+				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.14" stroke-width="0.65" cx="${n1(cx(0) - CELL * 1.6)}" cy="${n1(cy(0))}"><animateMotion dur="${CYCLE}s" repeatCount="indefinite" begin="${bead.lag.toFixed(3)}s" calcMode="linear" keyPoints="0;1;1" keyTimes="0;${eatShare};1" path="${path}"/></circle>`,
 		)
 		.join('');
 	forest.snake = { cells: route.length, eaten };
