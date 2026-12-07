@@ -6,10 +6,35 @@
 
 ## Hey, I'm Ali 👋
 
-Entrepreneur. Self-taught. Building from southern Lebanon.
-
-- **[Influogen](https://influogen.com):** a talent agency managing 80+ creators globally.
-- **[FunFit](https://funfit.ai):** a gamified fitness app with 13,000+ downloads in its first three months.
-- **[The Trader Signal](https://thetradersignal.com):** a fully transparent AI trading book with 12 agents debating every trade.
+21 years old Entrepreneur. Self-taught. Building from southern Lebanon.
 
 [ceokhalifa.com](https://www.ceokhalifa.com) · [X](https://x.com/ceokhalife) · [Instagram](https://www.instagram.com/ceokhalifa/)
+
+- **Co-founder @ [Influogen](https://www.influogen.com/):** a talent agency managing 80+ creators globally.
+- **Co-founder @ [FunFit](https://funfit.ai/):** a gamified fitness app with 16,000+ downloads in its first three months.
+- **[The Trader Signal](https://thetradersignal.com/):** a fully transparent AI trading book with 12 agents debating every trade.
+
+Most of my work lives in private repos — here's some of what I built:
+
+- **[Play World Map](https://playworldmap.com/):** a real-world, map-based game with its own API, world builder, and early-access site.
+- **[Khalife Medical Center](https://www.khalifemedicalcenter.com/en):** website and digital presence for the medical center.
+- **[Taboo Mini Apps](https://miniapps.taboo.tv/):** a suite of mini apps for the Taboo clipping community.
+- **Taboo TV / Taboo Support:** a fully automated support system for 2 large clipping communities.
+- **[Taboo Editor](https://editor.taboo.tv/):** an internal editing platform for a clipping community.
+- **Klibbr & Taboo Intel:** Discord bots that give community owners live insight into growth, activity, and overall server health.
+- **Arab Clipping:** bots and tools powering the Arab clipping community/server.
+- **Arab Multichat:** a multi-stream chat tool for watching several streams at once.
+- **Posti:** Instagram post automation.
+- **Discord Audit:** membership and role audit for payout-registered clippers.
+- **Clipper tools:** the SLDR clipper and clipping pipeline for creators.
+- **Transcription suite:** audio/video transcript processing (Arabic + English).
+- **Viral Detector:** spots high-viral content and shares it in the clipping community.
+- **88 Rent A Car:** an internal system for a car-rental company.
+- **ClipTrack:** a clip tracking system.
+- **Story Sequence:** a story/sequence builder.
+- **Jupiter Synapse Engine:** an experimental engine project.
+- **Mitmak OS:** a web-based OS demo.
+- **SolHunter AI:** a Solana-focused AI tool.
+- **Token Verification:** a token-gating and verification site.
+- **Arab Reminders:** a reminders automation.
+- **EcoGPT Carousels:** automated, fact-checked Instagram carousels.
