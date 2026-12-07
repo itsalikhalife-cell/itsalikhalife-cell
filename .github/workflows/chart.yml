@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [render.mjs, forest.mjs, pack-forest.py, package.json, package-lock.json, .github/workflows/chart.yml]
+    paths: [render.mjs, forest.mjs, snk-solver.mjs, .github/workflows/chart.yml]
 
 permissions:
   contents: write
@@ -21,13 +21,9 @@ concurrency:
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: Install render tools
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg python3-pil gifsicle
-      - name: Install node dependencies
-        run: npm ci
       - name: Draw the candlestick charts
         run: node render.mjs
         env:
