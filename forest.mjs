@@ -2,8 +2,8 @@
 // dark, plus the social pills that sit above it. Published to the output branch by
 // .github/workflows/chart.yml. Run with LOGIN and GITHUB_TOKEN set.
 // Trees grow in with SMIL (animateTransform), not CSS. GitHub embeds the SVG in an <img> via its
-// camo proxy, which does not run CSS @keyframes, but does run SMIL. One line at a time draws to
-// the next tree, then that tree pops; nothing else moves until that step finishes.
+// camo proxy, which does not run CSS @keyframes, but does run SMIL. Weeks rise left to right,
+// the way the year passes, and each week sprouts from the ground up.
 import { mkdir, writeFile } from 'node:fs/promises';
 
 const LOGIN = process.env.LOGIN;
@@ -20,13 +20,11 @@ const LABEL_X = 32;
 const LABEL_Y = 156;
 const CARD_H = 174;
 const CARD_R = 16;
-// How long a tree takes to pop once the line reaches it, and how fast the line travels (px/s).
-// Steps are strictly sequential, so both stay short: 265 trees still finish in one viewing.
-const POP = 0.07;
-const SPEED = 1500;
-const MIN_SEG = 0.02;
-// Line meets the tree just above the trunk, the same point on every cell.
-const LINK_LIFT = 6.8;
+// A week rises over GROW seconds. The next week starts COLUMN_STEP later, so the year sweeps
+// left to right. Inside a week, Saturday sprouts just before Friday, and so on up to Sunday.
+const GROW = 0.5;
+const COLUMN_STEP = 0.12;
+const ROW_STEP = 0.03;
 
 // Six steps from a faint sapling to a tall saturated crown. Thresholds are percentiles of this
 // year's active days, so the whole gradient shows up however the year is shaped.
@@ -49,7 +47,6 @@ const THEMES = {
 		strokeOpacity: 0.09,
 		stub: '#e3ebf1',
 		shadow: 0.16,
-		line: '#6e8796',
 	},
 	dark: {
 		card: '#111821',
@@ -58,7 +55,6 @@ const THEMES = {
 		strokeOpacity: 0.08,
 		stub: '#243140',
 		shadow: 0.35,
-		line: '#8eabbd',
 	},
 };
 
@@ -216,10 +212,9 @@ function forest({ weeks, year, total }, themeName) {
 		return cache.get(count);
 	};
 
-	// Row by row, left to right, then wrap to the first tree of the next row. Empty days stay
-	// stubs; the line runs straight from one planted day to the next.
-	const planted = [];
 	let stubs = '';
+	let trees = '';
+	let latest = 0;
 	weeks.forEach((week, col) => {
 		week.forEach((day, row) => {
 			if (!day) return;
@@ -229,45 +224,19 @@ function forest({ weeks, year, total }, themeName) {
 				stubs += `<ellipse cx="${n1(cx)}" cy="${n1(ground)}" rx="3.35" ry="1.7" fill="${theme.stub}"><title>${day.date}: no contributions</title></ellipse>`;
 				return;
 			}
-			planted.push({
-				col,
-				count: day.count,
-				cx,
-				date: day.date,
-				ground,
-				row,
-				x: cx,
-				y: ground - LINK_LIFT,
-			});
+			const level = levelOf(day.count);
+			const size = LEVELS[level].size;
+			// The trunk's shadow sits at 18.55/20 of the symbol. Pin that point to the row's ground
+			// so taller trees grow upward instead of sinking into the row below.
+			const y = ground - size * (18.55 / 20);
+			const noun = day.count === 1 ? 'contribution' : 'contributions';
+			const begin = col * COLUMN_STEP + (6 - row) * ROW_STEP;
+			latest = Math.max(latest, begin + GROW);
+			// Scale about the trunk. The inner group starts at scale 0; SMIL replaces that and freezes at full size.
+			trees += `<g transform="translate(${n1(cx)} ${n1(ground)})"><g transform="scale(0)" opacity="0"><animateTransform attributeName="transform" type="scale" values="0;1.14;1" keyTimes="0;0.68;1" calcMode="spline" keySplines="0.16 0.84 0.2 1;0.33 0 0.2 1" begin="${begin.toFixed(3)}s" dur="${GROW}s" fill="freeze"/><animate attributeName="opacity" from="0" to="1" begin="${begin.toFixed(3)}s" dur="${n1(GROW * 0.72)}s" fill="freeze"/><title>${day.date}: ${fmt(day.count)} ${noun}</title><use href="#t${level}" x="${n1(-size / 2)}" y="${n1(y - ground)}" width="${n1(size)}" height="${n1(size)}"/></g></g>`;
 		});
 	});
-	planted.sort((a, b) => a.row - b.row || a.col - b.col);
-
-	let lines = '';
-	let trees = '';
-	let clock = 0;
-	planted.forEach((cell, i) => {
-		const level = levelOf(cell.count);
-		const size = LEVELS[level].size;
-		// The trunk's shadow sits at 18.55/20 of the symbol. Pin that point to the row's ground
-		// so taller trees grow upward instead of sinking into the row below.
-		const y = cell.ground - size * (18.55 / 20);
-		const noun = cell.count === 1 ? 'contribution' : 'contributions';
-		const begin = clock.toFixed(3);
-		if (i > 0) {
-			const prev = planted[i - 1];
-			const dist = Math.hypot(cell.x - prev.x, cell.y - prev.y);
-			const seg = Math.max(MIN_SEG, dist / SPEED);
-			// Hidden until its turn (dashoffset covers the stroke), then draws toward this tree.
-			lines += `<line x1="${n1(prev.x)}" y1="${n1(prev.y)}" x2="${n1(cell.x)}" y2="${n1(cell.y)}" pathLength="1" stroke="${theme.line}" stroke-width="1.25" stroke-linecap="round" fill="none" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" from="1" to="0" begin="${begin}s" dur="${seg.toFixed(3)}s" fill="freeze"/></line>`;
-			clock += seg;
-		}
-		const plant = clock.toFixed(3);
-		// Scale about the trunk. The inner group starts at scale 0; SMIL replaces that and freezes at full size.
-		trees += `<g transform="translate(${n1(cell.cx)} ${n1(cell.ground)})"><g transform="scale(0)" opacity="0"><animateTransform attributeName="transform" type="scale" values="0;1.14;1" keyTimes="0;0.68;1" calcMode="spline" keySplines="0.16 0.84 0.2 1;0.33 0 0.2 1" begin="${plant}s" dur="${POP}s" fill="freeze"/><animate attributeName="opacity" from="0" to="1" begin="${plant}s" dur="${n1(POP * 0.72)}s" fill="freeze"/><title>${cell.date}: ${fmt(cell.count)} ${noun}</title><use href="#t${level}" x="${n1(-size / 2)}" y="${n1(y - cell.ground)}" width="${n1(size)}" height="${n1(size)}"/></g></g>`;
-		clock += POP;
-	});
-	forest.duration = clock;
+	forest.duration = latest;
 
 	const label = `${fmt(total)} contributions in ${year}`;
 	const defs = LEVELS.map((level, i) => (level ? treeSymbol(i) : '')).join('');
@@ -284,7 +253,6 @@ function forest({ weeks, year, total }, themeName) {
   <rect width="${n1(width)}" height="${CARD_H}" rx="${CARD_R}" fill="${theme.card}"/>
   <g clip-path="url(#card)">
     ${stubs}
-    ${lines}
     ${trees}
     <text x="${LABEL_X}" y="${LABEL_Y}" font-size="16" fill="${theme.ink}">${esc(label)}</text>
   </g>
@@ -340,5 +308,5 @@ for (const theme of ['light', 'dark']) {
 }
 const trees = weeks.flat().filter((day) => day && day.count > 0).length;
 console.log(
-	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, snake ${forest.duration.toFixed(1)}s`,
+	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, sweep ${forest.duration.toFixed(1)}s`,
 );
