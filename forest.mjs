@@ -1,6 +1,8 @@
 // Draws the contribution forest: one tree for each day of the current calendar year, in light and
 // dark, plus the social pills that sit above it. Published to the output branch by
 // .github/workflows/chart.yml. Run with LOGIN and GITHUB_TOKEN set.
+// Trees grow in with SMIL (animateTransform), not CSS. GitHub embeds the SVG in an <img> via its
+// camo proxy, which does not run CSS @keyframes, but does run SMIL.
 import { mkdir, writeFile } from 'node:fs/promises';
 
 const LOGIN = process.env.LOGIN;
@@ -17,6 +19,10 @@ const LABEL_X = 32;
 const LABEL_Y = 156;
 const CARD_H = 174;
 const CARD_R = 16;
+// One cell every STEP seconds, left to right and bottom to top, so the wave starts at the
+// bottom-left and the forest is fully drawn once the last tree eases in.
+const GROW = 0.55;
+const STEP = 0.02;
 
 // Six steps from a faint sapling to a tall saturated crown. Thresholds are percentiles of this
 // year's active days, so the whole gradient shows up however the year is shaped.
@@ -220,11 +226,11 @@ function forest({ weeks, year, total }, themeName) {
 			// The trunk's shadow sits at 18.55/20 of the symbol. Pin that point to the row's ground
 			// so taller trees grow upward instead of sinking into the row below.
 			const y = ground - size * (18.55 / 20);
-			const delay = col * 24 + row * 10;
+			const begin = ((col * 7 + (6 - row)) * STEP).toFixed(3);
 			const noun = day.count === 1 ? 'contribution' : 'contributions';
-			// Scale around the trunk with an explicit translate. CSS transform-origin is ignored on
-			// these SVG groups, which would otherwise shrink every tree toward the top-left corner.
-			trees += `<g class="tree" style="--x:${n1(cx)}px;--y:${n1(ground)}px;animation-delay:${delay}ms"><title>${day.date}: ${fmt(day.count)} ${noun}</title><use href="#t${level}" x="${n1(cx - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"/></g>`;
+			// Scale about the trunk: the outer group sits on the ground line, the inner one starts
+			// at scale 0 and SMIL replaces that transform. fill="freeze" leaves the full tree.
+			trees += `<g transform="translate(${n1(cx)} ${n1(ground)})"><g transform="scale(0)" opacity="0"><animateTransform attributeName="transform" type="scale" values="0;1.14;1" keyTimes="0;0.68;1" calcMode="spline" keySplines="0.16 0.84 0.2 1;0.33 0 0.2 1" begin="${begin}s" dur="${GROW}s" fill="freeze"/><animate attributeName="opacity" from="0" to="1" begin="${begin}s" dur="${n1(GROW * 0.72)}s" fill="freeze"/><title>${day.date}: ${fmt(day.count)} ${noun}</title><use href="#t${level}" x="${n1(-size / 2)}" y="${n1(y - ground)}" width="${n1(size)}" height="${n1(size)}"/></g></g>`;
 		});
 	});
 
@@ -238,14 +244,6 @@ function forest({ weeks, year, total }, themeName) {
     <style>
       text { font-variant-numeric: tabular-nums; }
       .shadow { opacity: ${theme.shadow}; }
-      .tree { animation: sprout .9s cubic-bezier(.16,.84,.28,1) both; }
-      @keyframes sprout {
-        0% { transform: translate(var(--x), var(--y)) scale(.5) translate(calc(var(--x) * -1), calc(var(--y) * -1)); opacity: .25; }
-        100% { transform: translate(var(--x), var(--y)) scale(1) translate(calc(var(--x) * -1), calc(var(--y) * -1)); opacity: 1; }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .tree { animation: none; }
-      }
     </style>
   </defs>
   <rect width="${n1(width)}" height="${CARD_H}" rx="${CARD_R}" fill="${theme.card}"/>
