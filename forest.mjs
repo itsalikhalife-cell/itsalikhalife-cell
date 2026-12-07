@@ -1,9 +1,9 @@
 // Draws the contribution forest: one tree for each day of the current calendar year, in light and
 // dark, plus the social pills that sit above it. Published to the output branch by
 // .github/workflows/chart.yml. Run with LOGIN and GITHUB_TOKEN set.
-// Trees grow in with SMIL (animateTransform), not CSS. GitHub embeds the SVG in an <img> via its
-// camo proxy, which does not run CSS @keyframes, but does run SMIL. Weeks rise left to right,
-// the way the year passes, and each week sprouts from the ground up.
+// A snake eats the forest, then the trees grow back. The timing lives in a <style> block inside
+// the SVG (CSS @keyframes), and the snake itself is SMIL animateMotion. Both run when GitHub
+// shows the file in an <img>. The loop is 17.9s: eat across the grid, hold it empty, regrow.
 import { mkdir, writeFile } from 'node:fs/promises';
 
 const LOGIN = process.env.LOGIN;
@@ -20,11 +20,12 @@ const LABEL_X = 32;
 const LABEL_Y = 156;
 const CARD_H = 174;
 const CARD_R = 16;
-// A week rises over GROW seconds. The next week starts COLUMN_STEP later, so the year sweeps
-// left to right. Inside a week, Saturday sprouts just before Friday, and so on up to Sunday.
-const GROW = 0.5;
-const COLUMN_STEP = 0.12;
-const ROW_STEP = 0.03;
+// One loop. The snake crosses every cell in the first EAT seconds, the grid stays empty, then
+// the trees bounce back, staggered by week, just before the loop restarts.
+const CYCLE = 17.9;
+const EAT = 8;
+const REGROW_AT = 0.9;
+const REGROW_SPAN = 0.055;
 
 // Six steps from a faint sapling to a tall saturated crown. Thresholds are percentiles of this
 // year's active days, so the whole gradient shows up however the year is shaped.
@@ -212,31 +213,74 @@ function forest({ weeks, year, total }, themeName) {
 		return cache.get(count);
 	};
 
+	const cx = (col) => CENTER0 + col * CELL;
+	const groundY = (row) => GROUND0 + row * CELL;
+	// The snake runs through the crown, a fixed height above each trunk.
+	const cy = (row) => groundY(row) - 7.2;
+	// Down a column, step right, up the next. Every cell, not only the planted ones.
+	const route = [{ x: cx(0) - CELL * 1.6, y: cy(0) }];
+	for (let col = 0; col < cols; col++) {
+		const order = col % 2 === 0 ? [0, 1, 2, 3, 4, 5, 6] : [6, 5, 4, 3, 2, 1, 0];
+		for (const row of order) route.push({ col, row, x: cx(col), y: cy(row) });
+	}
+	const last = route.at(-1);
+	route.push({ x: last.x + CELL * 1.8, y: last.y });
+	const step = EAT / (route.length - 1);
+	const arrival = new Map();
+	route.forEach((point, i) => {
+		if (point.col == null) return;
+		arrival.set(`${point.col}:${point.row}`, i * step);
+	});
+
 	let stubs = '';
 	let trees = '';
-	let latest = 0;
+	const frames = [];
+	let eaten = 0;
 	weeks.forEach((week, col) => {
 		week.forEach((day, row) => {
 			if (!day) return;
-			const cx = CENTER0 + col * CELL;
-			const ground = GROUND0 + row * CELL;
-			if (day.count <= 0) {
-				stubs += `<ellipse cx="${n1(cx)}" cy="${n1(ground)}" rx="3.35" ry="1.7" fill="${theme.stub}"><title>${day.date}: no contributions</title></ellipse>`;
-				return;
-			}
+			const ground = groundY(row);
+			stubs += `<ellipse cx="${n1(cx(col))}" cy="${n1(ground)}" rx="3.35" ry="1.7" fill="${theme.stub}"><title>${day.date}: ${day.count ? `${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}` : 'no contributions'}</title></ellipse>`;
+			if (day.count <= 0) return;
 			const level = levelOf(day.count);
 			const size = LEVELS[level].size;
-			// The trunk's shadow sits at 18.55/20 of the symbol. Pin that point to the row's ground
-			// so taller trees grow upward instead of sinking into the row below.
 			const y = ground - size * (18.55 / 20);
-			const noun = day.count === 1 ? 'contribution' : 'contributions';
-			const begin = col * COLUMN_STEP + (6 - row) * ROW_STEP;
-			latest = Math.max(latest, begin + GROW);
-			// Scale about the trunk. The inner group starts at scale 0; SMIL replaces that and freezes at full size.
-			trees += `<g transform="translate(${n1(cx)} ${n1(ground)})"><g transform="scale(0)" opacity="0"><animateTransform attributeName="transform" type="scale" values="0;1.14;1" keyTimes="0;0.68;1" calcMode="spline" keySplines="0.16 0.84 0.2 1;0.33 0 0.2 1" begin="${begin.toFixed(3)}s" dur="${GROW}s" fill="freeze"/><animate attributeName="opacity" from="0" to="1" begin="${begin.toFixed(3)}s" dur="${n1(GROW * 0.72)}s" fill="freeze"/><title>${day.date}: ${fmt(day.count)} ${noun}</title><use href="#t${level}" x="${n1(-size / 2)}" y="${n1(y - ground)}" width="${n1(size)}" height="${n1(size)}"/></g></g>`;
+			const at = arrival.get(`${col}:${row}`) ?? 0;
+			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.012;
+			const marks = [at, at + 0.09, regrow, regrow + 0.16, regrow + 0.32].map((t) => (t / CYCLE) * 100);
+			for (let i = 0; i < marks.length; i++) {
+				if (marks[i] <= (i ? marks[i - 1] : 0)) marks[i] = (i ? marks[i - 1] : 0) + 0.05;
+			}
+			const [a, b, c, d, e] = marks.map((p) => p.toFixed(2));
+			const name = `e${eaten++}`;
+			const around = (scale) =>
+				`translate(${n1(cx(col))}px,${n1(ground)}px) scale(${scale}) translate(-${n1(cx(col))}px,-${n1(ground)}px)`;
+			frames.push(
+				`@keyframes ${name}{0%,${a}%{transform:${around(1)}}${b}%,${c}%{transform:${around(0)}}${d}%{transform:${around(1.15)}}${e}%,100%{transform:${around(1)}}}`,
+			);
+			trees += `<g style="animation:${name} ${CYCLE}s linear infinite"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title><use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"/></g>`;
 		});
 	});
-	forest.duration = latest;
+
+	// Head last so it paints in front. Each bead lags the one ahead of it on the same path.
+	const beads = [
+		{ r: 3.1, fill: '#b7e8c4', lag: 0.24 },
+		{ r: 3.45, fill: '#8fd9a2', lag: 0.2 },
+		{ r: 3.85, fill: '#67cc80', lag: 0.16 },
+		{ r: 4.25, fill: '#45c264', lag: 0.12 },
+		{ r: 4.7, fill: '#2eb652', lag: 0.08 },
+		{ r: 5.15, fill: '#22aa48', lag: 0.04 },
+		{ r: 5.7, fill: '#3ee25f', lag: 0 },
+	];
+	const path = route.map((p, i) => `${i ? 'L' : 'M'}${n1(p.x)},${n1(p.y)}`).join(' ');
+	const eatShare = (EAT / CYCLE).toFixed(4);
+	const snake = beads
+		.map(
+			(bead) =>
+				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.16" stroke-width="0.7" cx="-24" cy="${n1(cy(3))}"><animateMotion dur="${CYCLE}s" repeatCount="indefinite" begin="${bead.lag}s" calcMode="linear" keyPoints="0;1;1" keyTimes="0;${eatShare};1" path="${path}"/></circle>`,
+		)
+		.join('');
+	forest.snake = { cells: route.length, eaten };
 
 	const label = `${fmt(total)} contributions in ${year}`;
 	const defs = LEVELS.map((level, i) => (level ? treeSymbol(i) : '')).join('');
@@ -248,12 +292,14 @@ function forest({ weeks, year, total }, themeName) {
     <style>
       text { font-variant-numeric: tabular-nums; }
       .shadow { opacity: ${theme.shadow}; }
+      ${frames.join('')}
     </style>
   </defs>
   <rect width="${n1(width)}" height="${CARD_H}" rx="${CARD_R}" fill="${theme.card}"/>
   <g clip-path="url(#card)">
     ${stubs}
     ${trees}
+    ${snake}
     <text x="${LABEL_X}" y="${LABEL_Y}" font-size="16" fill="${theme.ink}">${esc(label)}</text>
   </g>
   <rect x=".5" y=".5" width="${n1(width - 1)}" height="${CARD_H - 1}" rx="${CARD_R - 0.5}" fill="none" stroke="${theme.stroke}" stroke-opacity="${theme.strokeOpacity}"/>
@@ -308,5 +354,5 @@ for (const theme of ['light', 'dark']) {
 }
 const trees = weeks.flat().filter((day) => day && day.count > 0).length;
 console.log(
-	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, sweep ${forest.duration.toFixed(1)}s`,
+	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, snake ${forest.snake.cells} cells`,
 );
