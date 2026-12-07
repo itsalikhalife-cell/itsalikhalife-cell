@@ -22,8 +22,8 @@ const CARD_H = 174;
 const CARD_R = 16;
 // One loop. The snake crosses every cell in the first EAT seconds, the grid stays empty, then
 // the trees bounce back, staggered by week, just before the loop restarts.
-const CYCLE = 17.9;
-const EAT = 8;
+const CYCLE = 35.8;
+const EAT = 16;
 const REGROW_AT = 0.9;
 const REGROW_SPAN = 0.055;
 
@@ -266,8 +266,8 @@ function forest({ weeks, year, total }, themeName) {
 			const at = arrival.get(`${col}:${row}`) ?? 0;
 			// Gone exactly when the head reaches this center. The shrink is the one step into the cell,
 			// so trees ahead of the head are still whole.
-			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.012;
-			const marks = [Math.max(0, at - 0.09), at, regrow, regrow + 0.16, regrow + 0.32].map((t) => (t / CYCLE) * 100);
+			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.024;
+			const marks = [Math.max(0, at - 0.18), at, regrow, regrow + 0.32, regrow + 0.64].map((t) => (t / CYCLE) * 100);
 			for (let i = 0; i < marks.length; i++) {
 				if (marks[i] <= (i ? marks[i - 1] : 0)) marks[i] = (i ? marks[i - 1] : 0) + 0.05;
 			}
