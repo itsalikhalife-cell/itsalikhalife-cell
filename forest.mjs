@@ -3,7 +3,8 @@
 // .github/workflows/chart.yml. Run with LOGIN and GITHUB_TOKEN set.
 // A Platane-style snake eats the forest, then the trees grow back. Tree timing is CSS @keyframes
 // inside the SVG, and the snake is SMIL animateMotion, so both run in GitHub's <img>. The loop is
-// 17.9s: the snake walks each week top to bottom, the grid stays empty, then the trees bounce back.
+// 45s. The snake only travels the days that have commits, earliest to today. Week turns curl
+// through the gutter between columns, and a run of empty weeks is a quick glide along the top.
 import { mkdir, writeFile } from 'node:fs/promises';
 
 const LOGIN = process.env.LOGIN;
@@ -20,10 +21,13 @@ const LABEL_X = 32;
 const LABEL_Y = 156;
 const CARD_H = 174;
 const CARD_R = 16;
-// One loop. The snake crosses every cell in the first EAT seconds, the grid stays empty, then
-// the trees bounce back, staggered by week, just before the loop restarts.
-const CYCLE = 35.8;
-const EAT = 16;
+// One loop. Most of the first EAT seconds is the slow crawl along commit days. Empty weeks are
+// crossed quickly, the grid then stays empty, and the trees bounce back just before the restart.
+const CYCLE = 45;
+const EAT = 38;
+const LEAD_TIME = 0.55;
+const EXIT_TIME = 0.8;
+const WRAP_TIME = 0.3;
 const REGROW_AT = 0.9;
 const REGROW_SPAN = 0.055;
 
@@ -198,6 +202,123 @@ function treeSymbol(level) {
     </symbol>`;
 }
 
+function cubicAt(p1, c1, c2, p2, t) {
+	const u = 1 - t;
+	return {
+		x: u * u * u * p1.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p2.x,
+		y: u * u * u * p1.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p2.y,
+	};
+}
+
+// Commit days in order. Adjacent days are a direct curve. A week wrap curls out through the
+// gutter and back onto the next tree, instead of a hard jump from the bottom of one column to
+// the top of the next. A hole of empty weeks leaves the grid and slides along the top margin.
+function routeThroughCommits(filled) {
+	const knots = [];
+	const kind = [];
+	const treeKnot = [];
+	const push = (pt, segmentKind) => {
+		if (knots.length) kind.push(segmentKind);
+		knots.push(pt);
+	};
+	push({ x: filled[0].x - CELL * 2.2, y: filled[0].y }, 'lead');
+	for (let i = 0; i < filled.length; i++) {
+		const here = filled[i];
+		const at = { x: here.x, y: here.y, col: here.col, row: here.row, tree: i };
+		if (i === 0) {
+			push(at, 'lead');
+			treeKnot.push(knots.length - 1);
+			continue;
+		}
+		const prev = filled[i - 1];
+		const colGap = here.col - prev.col;
+		const rowGap = Math.abs(here.row - prev.row);
+		if (colGap >= 2) {
+			const margin = 8;
+			push({ x: prev.x, y: margin }, 'bridge');
+			push({ x: here.x, y: margin }, 'bridge');
+			push(at, 'bridge');
+		} else if (colGap === 1 && rowGap >= 3) {
+			// One smooth bend from the bottom of this week to the top of the next.
+			// Extra gutter knots made a straight stick that left the trees.
+			push(at, 'wrap');
+		} else if (rowGap > 1) {
+			push(at, 'skip');
+		} else {
+			push(at, 'cell');
+		}
+		treeKnot.push(knots.length - 1);
+	}
+	push({ x: filled.at(-1).x, y: -78 }, 'exit');
+	return { knots, kind, treeKnot };
+}
+
+function segmentWeight(len, segmentKind) {
+	if (segmentKind === 'cell') return len;
+	if (segmentKind === 'elbow') return len * 0.55;
+	if (segmentKind === 'gutter') return Math.min(len, CELL * 1.05);
+	if (segmentKind === 'wrap') return Math.min(len, CELL * 1.25);
+	if (segmentKind === 'skip') return Math.min(len, CELL * 1.15);
+	if (segmentKind === 'bridge') return Math.min(len, CELL * 0.7);
+	return len;
+}
+
+// Rounded elbows of about one cell, then straight runs. Sampled as a polyline so SMIL keyPoints
+// (fractions of browser path length) land on the same centers we measure here.
+function buildSmoothPath(knots) {
+	const verts = [];
+	const knotAt = [];
+	const add = (pt, isKnot) => {
+		const x = Math.round(pt.x * 10) / 10;
+		const y = Math.round(pt.y * 10) / 10;
+		const prev = verts[verts.length - 1];
+		if (prev && prev.x === x && prev.y === y) {
+			if (isKnot) knotAt.push(verts.length - 1);
+			return;
+		}
+		verts.push({ x, y });
+		if (isKnot) knotAt.push(verts.length - 1);
+	};
+	for (let i = 0; i < knots.length - 1; i++) {
+		const p0 = knots[Math.max(0, i - 1)];
+		const p1 = knots[i];
+		const p2 = knots[i + 1];
+		const p3 = knots[Math.min(knots.length - 1, i + 2)];
+		const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 0.01;
+		const steps = Math.max(8, Math.ceil(dist / 2.2));
+		const maxH = Math.min(CELL * 0.62, dist * 0.36);
+		const bisector = (ax, ay, bx, by) => {
+			const al = Math.hypot(ax, ay) || 1;
+			const bl = Math.hypot(bx, by) || 1;
+			let x = ax / al + bx / bl;
+			let y = ay / al + by / bl;
+			const l = Math.hypot(x, y);
+			if (l < 0.25) return { x: bx / bl, y: by / bl };
+			return { x: x / l, y: y / l };
+		};
+		const t1 = bisector(p1.x - p0.x, p1.y - p0.y, p2.x - p1.x, p2.y - p1.y);
+		const t2 = bisector(p2.x - p1.x, p2.y - p1.y, p3.x - p2.x, p3.y - p2.y);
+		const c1 = { x: p1.x + t1.x * maxH, y: p1.y + t1.y * maxH };
+		const c2 = { x: p2.x - t2.x * maxH, y: p2.y - t2.y * maxH };
+		for (let s = 0; s < steps; s++) {
+			add(s === 0 ? p1 : cubicAt(p1, c1, c2, p2, s / steps), s === 0);
+		}
+	}
+	add(knots[knots.length - 1], true);
+	const knotLen = [];
+	let total = 0;
+	let cursor = 0;
+	for (let i = 0; i < verts.length; i++) {
+		if (i > 0) total += Math.hypot(verts[i].x - verts[i - 1].x, verts[i].y - verts[i - 1].y);
+		while (knotAt[cursor] === i) {
+			knotLen.push(total);
+			cursor++;
+		}
+	}
+	const d = verts.map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join('');
+	return { d, total, knotLen, verts, knotAt };
+}
+
 function forest({ weeks, year, total }, themeName) {
 	const theme = THEMES[themeName];
 	const cols = weeks.length;
@@ -221,34 +342,117 @@ function forest({ weeks, year, total }, themeName) {
 	const SHADOW = 18.55 / 20;
 	const cellX = cx;
 	const cellY = (row) => groundY(row) - CELL * (SHADOW - 0.5);
-	// Chronological order: each column is a week, Sunday at the top through Saturday at the
-	// bottom, then the next week. Stop on today's cell so the snake never enters future days.
-	// After that it climbs back up the same column and off the card, which only retraces days
-	// it already ate.
+	// Only days with a tree, earliest to today. Empty days are not stops on the route.
 	const todayISO = new Date().toISOString().slice(0, 10);
-	const route = [{ x: cellX(0) - CELL * 1.6, y: cellY(0) }];
-	let reachedToday = false;
-	for (let col = 0; col < cols && !reachedToday; col++) {
-		for (let row = 0; row < 7 && !reachedToday; row++) {
+	const filled = [];
+	for (let col = 0; col < cols; col++) {
+		for (let row = 0; row < 7; row++) {
 			const day = weeks[col][row];
-			route.push({ col, row, x: cellX(col), y: cellY(row) });
-			if (day && day.date >= todayISO) reachedToday = true;
+			if (!day || day.count <= 0 || day.date > todayISO) continue;
+			filled.push({ col, row, x: cellX(col), y: cellY(row), date: day.date });
 		}
 	}
-	const last = route.at(-1);
-	route.push({ x: last.x, y: -90 });
-	forest.snakeEnd = reachedToday ? todayISO : 'full-year';
-	// animateMotion keyPoints are fractions of path length, so arrival is distance, not point index.
-	const along = [0];
-	for (let i = 1; i < route.length; i++) {
-		along.push(along[i - 1] + Math.hypot(route[i].x - route[i - 1].x, route[i].y - route[i - 1].y));
+	const routed = filled.length
+		? routeThroughCommits(filled)
+		: { knots: [{ x: 0, y: 0 }, { x: 1, y: 0 }], kind: ['lead'], treeKnot: [] };
+	const curve = buildSmoothPath(routed.knots);
+	const pathLen = curve.total || 1;
+	if (curve.knotLen.length !== routed.knots.length) {
+		throw new Error(`path knots ${routed.knots.length} != lengths ${curve.knotLen.length}`);
 	}
-	const pathLen = along.at(-1);
+	const weights = routed.kind.map((segmentKind, i) =>
+		segmentWeight(Math.max(0.01, curve.knotLen[i + 1] - curve.knotLen[i]), segmentKind),
+	);
+	const fixed = routed.kind.reduce((sum, segmentKind) => {
+		if (segmentKind === 'lead') return sum + LEAD_TIME;
+		if (segmentKind === 'exit') return sum + EXIT_TIME;
+		if (segmentKind === 'wrap') return sum + WRAP_TIME;
+		return sum;
+	}, 0);
+	const flexWeight = weights.reduce((sum, w, i) => {
+		const segmentKind = routed.kind[i];
+		return segmentKind === 'lead' || segmentKind === 'exit' || segmentKind === 'wrap' ? sum : sum + w;
+	}, 0) || 1;
+	const flexBudget = Math.max(0.2, EAT - fixed);
+	const times = [0];
+	const motion = [{ s: 0, t: 0 }];
+	let clock = 0;
+	for (let i = 0; i < routed.kind.length; i++) {
+		const segmentKind = routed.kind[i];
+		const s0 = curve.knotLen[i];
+		const s1 = curve.knotLen[i + 1];
+		let dur = (weights[i] / flexWeight) * flexBudget;
+		if (segmentKind === 'lead') dur = LEAD_TIME;
+		else if (segmentKind === 'exit') dur = EXIT_TIME;
+		else if (segmentKind === 'wrap') dur = WRAP_TIME;
+		if (segmentKind === 'wrap') {
+			// Slow through each elbow, quicker on the straight run between them.
+			for (const [at, when] of [[0.18, 0.4], [0.5, 0.55], [0.82, 0.7]]) {
+				motion.push({ s: s0 + (s1 - s0) * at, t: clock + dur * when });
+			}
+		}
+		clock += dur;
+		times.push(clock);
+		motion.push({ s: s1, t: clock });
+	}
+	if (Math.abs(clock - EAT) > 0.05) throw new Error(`route clock ${clock} != eat ${EAT}`);
 	const arrival = new Map();
-	route.forEach((point, i) => {
-		if (point.col == null) return;
-		arrival.set(`${point.col}:${point.row}`, (along[i] / pathLen) * EAT);
+	const arrivals = [];
+	filled.forEach((point, i) => {
+		const at = times[routed.treeKnot[i]];
+		arrival.set(`${point.col}:${point.row}`, at);
+		arrivals.push({ t: at, x: point.x, y: point.y, col: point.col, row: point.row, date: point.date });
 	});
+	const spent = {};
+	for (let i = 0; i < routed.kind.length; i++) {
+		spent[routed.kind[i]] = (spent[routed.kind[i]] || 0) + (times[i + 1] - times[i]);
+	}
+	const emptyCenters = [];
+	for (let col = 0; col < cols; col++) {
+		for (let row = 0; row < 7; row++) {
+			const day = weeks[col][row];
+			if (!day || day.count > 0 || day.date > todayISO) continue;
+			emptyCenters.push({ x: cellX(col), y: cellY(row) });
+		}
+	}
+	const nearest = (x, y, points) => {
+		let best = 1e9;
+		for (const p of points) {
+			const dx = p.x - x;
+			const dy = p.y - y;
+			const d2 = dx * dx + dy * dy;
+			if (d2 < best) best = d2;
+		}
+		return Math.sqrt(best);
+	};
+	let offFilled = 0;
+	let onEmpty = 0;
+	let measured = 0;
+	let wrapHit = 0;
+	for (let i = 0; i < routed.kind.length; i++) {
+		if (routed.kind[i] === 'lead' || routed.kind[i] === 'exit') continue;
+		const dt = times[i + 1] - times[i];
+		const from = curve.knotAt[i];
+		const to = curve.knotAt[i + 1];
+		const span = Math.max(1, to - from);
+		for (let s = 0; s <= 4; s++) {
+			const v = curve.verts[from + Math.round((span * s) / 4)];
+			const share = dt / 5;
+			measured += share;
+			if (nearest(v.x, v.y, filled) > 11) offFilled += share;
+			if (nearest(v.x, v.y, emptyCenters) < 6.5) onEmpty += share;
+			if (routed.kind[i] === 'wrap' && s > 0 && s < 4) {
+				const ends = [routed.knots[i], routed.knots[i + 1]];
+				for (const p of filled) {
+					if (ends.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 1)) continue;
+					if (Math.hypot(p.x - v.x, p.y - v.y) < 7) wrapHit += share;
+				}
+			}
+		}
+	}
+	forest.audit = { offFilled, onEmpty, measured, wrapHit };
+	forest.snakeEnd = filled.at(-1) ? `${filled[0].col}:${filled[0].row}->${filled.at(-1).col}:${filled.at(-1).row}` : 'none';
+	forest.route = { bridges: routed.kind.filter((k) => k === 'bridge').length, arrivals, pathLen, knots: routed.knots.length, spent };
 
 	let stubs = '';
 	let trees = '';
@@ -263,11 +467,14 @@ function forest({ weeks, year, total }, themeName) {
 			const level = levelOf(day.count);
 			const size = LEVELS[level].size;
 			const y = ground - size * (18.55 / 20);
-			const at = arrival.get(`${col}:${row}`) ?? 0;
+			const at = arrival.get(`${col}:${row}`);
+			if (at == null) {
+				trees += `<use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title></use>`;
+			} else {
 			// Gone exactly when the head reaches this center. The shrink is the one step into the cell,
 			// so trees ahead of the head are still whole.
-			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.024;
-			const marks = [Math.max(0, at - 0.18), at, regrow, regrow + 0.32, regrow + 0.64].map((t) => (t / CYCLE) * 100);
+			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.028;
+			const marks = [Math.max(0, at - 0.21), at, regrow, regrow + 0.38, regrow + 0.75].map((t) => (t / CYCLE) * 100);
 			for (let i = 0; i < marks.length; i++) {
 				if (marks[i] <= (i ? marks[i - 1] : 0)) marks[i] = (i ? marks[i - 1] : 0) + 0.05;
 			}
@@ -279,31 +486,49 @@ function forest({ weeks, year, total }, themeName) {
 				`@keyframes ${name}{0%,${a}%{transform:${around(1)}}${b}%,${c}%{transform:${around(0)}}${d}%{transform:${around(1.15)}}${e}%,100%{transform:${around(1)}}}`,
 			);
 			trees += `<g style="animation:${name} ${CYCLE}s linear infinite"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title><use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"/></g>`;
+			}
 		});
 	});
 
-	// Overlapping circles, each a fraction of a cell behind the one in front, so they read as one
-	// tapered snake instead of separate dots. Tail is painted first; the head is last and largest.
-	const speed = pathLen / EAT;
-	const spacing = 5.2;
-	const beadCount = 12;
+	// Overlapping circles on the same path, a fixed distance apart, so the body is one tapering
+	// snake. Tail is painted first; the head is last, largest, and has zero lag.
+	const spacing = 4.15;
+	const beadCount = 14;
+	const keyTimeVals = motion.map((key) => key.t / CYCLE);
+	keyTimeVals.push(1);
+	for (let i = 1; i < keyTimeVals.length; i++) {
+		if (keyTimeVals[i] <= keyTimeVals[i - 1]) keyTimeVals[i] = Math.min(1, keyTimeVals[i - 1] + 0.00002);
+	}
+	keyTimeVals[keyTimeVals.length - 1] = 1;
+	const keyTimes = keyTimeVals.map((v) => v.toFixed(5)).join(';');
+	const eatShare = EAT / CYCLE;
+	const fadeIn = Math.min(eatShare * 0.5, LEAD_TIME / CYCLE);
+	const fadeOut = Math.max(fadeIn + 0.01, (EAT - EXIT_TIME) / CYCLE);
+	const opacityTimes = [0, fadeIn * 0.35, fadeIn, fadeOut, eatShare, 1];
+	for (let i = 1; i < opacityTimes.length; i++) {
+		if (opacityTimes[i] <= opacityTimes[i - 1]) opacityTimes[i] = Math.min(1, opacityTimes[i - 1] + 0.0004);
+	}
+	opacityTimes[opacityTimes.length - 1] = 1;
+	const opacityAttr = `values="0;0;1;1;0;0" keyTimes="${opacityTimes.map((v) => v.toFixed(5)).join(';')}"`;
+	const path = curve.d;
 	const beads = Array.from({ length: beadCount }, (_, i) => {
 		const t = i / (beadCount - 1);
+		const lag = (beadCount - 1 - i) * spacing;
+		const pts = motion.map((key) => Math.max(0, key.s - lag) / pathLen);
+		pts.push(pts[pts.length - 1]);
 		return {
-			r: n1(3.15 + t * 2.55),
-			fill: i === beadCount - 1 ? '#3ee25f' : `hsl(${(118 - t * 8).toFixed(0)}, ${(62).toFixed(0)}%, ${(78 - t * 28).toFixed(0)}%)`,
-			lag: ((beadCount - 1 - i) * spacing) / speed,
+			r: n1(2.7 + t * 3.05),
+			fill: i === beadCount - 1 ? '#3ee25f' : `hsl(${(122 - t * 10).toFixed(0)}, 64%, ${(76 - t * 30).toFixed(0)}%)`,
+			keyPoints: pts.map((p) => p.toFixed(5)).join(';'),
 		};
 	});
-	const path = route.map((p, i) => `${i ? 'L' : 'M'}${n1(p.x)},${n1(p.y)}`).join(' ');
-	const eatShare = (EAT / CYCLE).toFixed(4);
 	const snake = beads
 		.map(
 			(bead) =>
-				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.14" stroke-width="0.65" cx="0" cy="0" opacity="0"><animate attributeName="opacity" to="1" begin="${bead.lag.toFixed(3)}s" dur="0.02s" fill="freeze"/><animateMotion dur="${CYCLE}s" repeatCount="indefinite" begin="${bead.lag.toFixed(3)}s" calcMode="linear" keyPoints="0;1;1" keyTimes="0;${eatShare};1" path="${path}"/></circle>`,
+				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.14" stroke-width="0.55" cx="0" cy="0" opacity="0"><animate attributeName="opacity" ${opacityAttr} dur="${CYCLE}s" repeatCount="indefinite" calcMode="linear"/><animateMotion dur="${CYCLE}s" repeatCount="indefinite" calcMode="linear" keyPoints="${bead.keyPoints}" keyTimes="${keyTimes}"><mpath href="#route"/></animateMotion></circle>`,
 		)
 		.join('');
-	forest.snake = { cells: route.length, eaten };
+	forest.snake = { cells: filled.length, eaten, cycle: CYCLE, eat: EAT };
 
 	const label = `${fmt(total)} contributions in ${year}`;
 	const defs = LEVELS.map((level, i) => (level ? treeSymbol(i) : '')).join('');
@@ -311,6 +536,7 @@ function forest({ weeks, year, total }, themeName) {
   <title>${esc(label)}</title>
   <defs>
     ${defs}
+    <path id="route" d="${path}" fill="none"/>
     <clipPath id="card"><rect width="${n1(width)}" height="${CARD_H}" rx="${CARD_R}"/></clipPath>
     <style>
       text { font-variant-numeric: tabular-nums; }
@@ -376,6 +602,14 @@ for (const theme of ['light', 'dark']) {
 	}
 }
 const trees = weeks.flat().filter((day) => day && day.count > 0).length;
+const gaps = [];
+for (let i = 1; i < forest.route.arrivals.length; i++) {
+	const a = forest.route.arrivals[i - 1];
+	const b = forest.route.arrivals[i];
+	gaps.push([b.col - a.col, Math.abs(b.row - a.row), +(b.t - a.t).toFixed(3)]);
+}
+const long = gaps.filter((g) => g[0] >= 3 || g[0] * 15.5 > 15.5 * 4);
+await writeFile(`${OUT}/snake-debug.json`, JSON.stringify({ ...forest.route, cycle: CYCLE, eat: EAT, gaps }));
 console.log(
-	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, snake ${forest.snake.cells} cells through ${forest.snakeEnd}`,
+	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, ${weeks.length} weeks, snake ${forest.snake.cells} cells through ${forest.snakeEnd}, bridges ${forest.route.bridges}, long hops ${long.length}, path ${Math.round(forest.route.pathLen)}px, off-tree ${forest.audit.offFilled.toFixed(2)}s, on-empty ${forest.audit.onEmpty.toFixed(2)}s, wrap-over-tree ${forest.audit.wrapHit.toFixed(2)}s of ${forest.audit.measured.toFixed(1)}s`,
 );
