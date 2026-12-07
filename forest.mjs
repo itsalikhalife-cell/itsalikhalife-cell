@@ -215,24 +215,33 @@ function forest({ weeks, year, total }, themeName) {
 
 	const cx = (col) => CENTER0 + col * CELL;
 	const groundY = (row) => GROUND0 + row * CELL;
-	// The snake runs through the crown, a fixed height above each trunk.
-	const cy = (row) => groundY(row) - 7.2;
+	// The <use> sits so the symbol's shadow (y 18.55 of 20) lands on the ground and the box is
+	// centered on cx. The cell center is that same box center for a cell-sized tree, so the
+	// snake and every tree share one grid.
+	const SHADOW = 18.55 / 20;
+	const cellX = cx;
+	const cellY = (row) => groundY(row) - CELL * (SHADOW - 0.5);
 	// Reading order, boustrophedon: left to right along a row, down one cell, right to left
 	// along the next. Every cell, not only the planted ones.
-	const route = [{ x: cx(0) - CELL * 1.6, y: cy(0) }];
+	const route = [{ x: cellX(0) - CELL * 1.6, y: cellY(0) }];
 	for (let row = 0; row < 7; row++) {
 		const order = row % 2 === 0 ? [...Array(cols).keys()] : [...Array(cols).keys()].reverse();
-		for (const col of order) route.push({ col, row, x: cx(col), y: cy(row) });
+		for (const col of order) route.push({ col, row, x: cellX(col), y: cellY(row) });
 	}
 	const last = route.at(-1);
 	// Park the whole body, tail included, past the card so the empty hold shows no snake.
 	const travel = Math.sign(last.x - route.at(-2).x) || 1;
 	route.push({ x: last.x + travel * (CELL * 2 + 80), y: last.y });
-	const step = EAT / (route.length - 1);
+	// animateMotion keyPoints are fractions of path length, so arrival is distance, not point index.
+	const along = [0];
+	for (let i = 1; i < route.length; i++) {
+		along.push(along[i - 1] + Math.hypot(route[i].x - route[i - 1].x, route[i].y - route[i - 1].y));
+	}
+	const pathLen = along.at(-1);
 	const arrival = new Map();
 	route.forEach((point, i) => {
 		if (point.col == null) return;
-		arrival.set(`${point.col}:${point.row}`, i * step);
+		arrival.set(`${point.col}:${point.row}`, (along[i] / pathLen) * EAT);
 	});
 
 	let stubs = '';
@@ -249,8 +258,10 @@ function forest({ weeks, year, total }, themeName) {
 			const size = LEVELS[level].size;
 			const y = ground - size * (18.55 / 20);
 			const at = arrival.get(`${col}:${row}`) ?? 0;
+			// Gone exactly when the head reaches this center. The shrink is the one step into the cell,
+			// so trees ahead of the head are still whole.
 			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.012;
-			const marks = [at, at + 0.09, regrow, regrow + 0.16, regrow + 0.32].map((t) => (t / CYCLE) * 100);
+			const marks = [Math.max(0, at - 0.09), at, regrow, regrow + 0.16, regrow + 0.32].map((t) => (t / CYCLE) * 100);
 			for (let i = 0; i < marks.length; i++) {
 				if (marks[i] <= (i ? marks[i - 1] : 0)) marks[i] = (i ? marks[i - 1] : 0) + 0.05;
 			}
@@ -267,7 +278,7 @@ function forest({ weeks, year, total }, themeName) {
 
 	// Overlapping circles, each a fraction of a cell behind the one in front, so they read as one
 	// tapered snake instead of separate dots. Tail is painted first; the head is last and largest.
-	const speed = ((route.length - 1) * CELL) / EAT;
+	const speed = pathLen / EAT;
 	const spacing = 5.2;
 	const beadCount = 12;
 	const beads = Array.from({ length: beadCount }, (_, i) => {
@@ -283,7 +294,7 @@ function forest({ weeks, year, total }, themeName) {
 	const snake = beads
 		.map(
 			(bead) =>
-				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.14" stroke-width="0.65" cx="${n1(cx(0) - CELL * 1.6)}" cy="${n1(cy(0))}"><animateMotion dur="${CYCLE}s" repeatCount="indefinite" begin="${bead.lag.toFixed(3)}s" calcMode="linear" keyPoints="0;1;1" keyTimes="0;${eatShare};1" path="${path}"/></circle>`,
+				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.14" stroke-width="0.65" cx="0" cy="0" opacity="0"><animate attributeName="opacity" to="1" begin="${bead.lag.toFixed(3)}s" dur="0.02s" fill="freeze"/><animateMotion dur="${CYCLE}s" repeatCount="indefinite" begin="${bead.lag.toFixed(3)}s" calcMode="linear" keyPoints="0;1;1" keyTimes="0;${eatShare};1" path="${path}"/></circle>`,
 		)
 		.join('');
 	forest.snake = { cells: route.length, eaten };
