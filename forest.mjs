@@ -4,7 +4,8 @@
 // A Platane/snk snake eats the forest, then the trees grow back. The route is that project's
 // solver (snk-solver.mjs): a length-4 snake that clears every colored cell, cluster to cluster,
 // tunneling outside instead of sweeping empty columns. Tree timing is CSS @keyframes inside the
-// SVG, and the snake is SMIL animateMotion, so both run in GitHub's <img>. The loop is 45s.
+// SVG, and the snake is SMIL animateMotion, so both run in GitHub's <img>. The head
+// advances one solver cell per frame, and that same index is the tree's eat time.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createEmptyGrid, createSnakeFromCells, getBestRoute, getHeadX, getHeadY, setColor } from './snk-solver.mjs';
 
@@ -22,16 +23,11 @@ const LABEL_X = 32;
 const LABEL_Y = 156;
 const CARD_H = 174;
 const CARD_R = 16;
-// One loop. Most of the eat is the slow pass over trees. Tunnels and the outside run between
-// clusters are much shorter in time, then the grid stays empty and the trees bounce back.
-const CYCLE = 45;
-const EAT = 37;
-const LEAD_TIME = 0.7;
-const EXIT_TIME = 0.75;
-// How long the head stays centered on a tree after it arrives, so the pop is visibly under the head.
-const DWELL = 0.07;
-const REGROW_AT = 0.875;
-const REGROW_SPAN = 0.07;
+// One solver cell per video frame. The head is on path[i] at time i/30, and that is the only
+// eat time for a tree on that cell. Hold and regrow come after the path is finished.
+const STEP = 1 / 30;
+const HOLD = 2;
+const REGROW_DUR = 2.2;
 
 // Six steps from a faint sapling to a tall saturated crown. Thresholds are percentiles of this
 // year's active days, so the whole gradient shows up however the year is shaped.
@@ -204,14 +200,6 @@ function treeSymbol(level) {
     </symbol>`;
 }
 
-function cubicAt(p1, c1, c2, p2, t) {
-	const u = 1 - t;
-	return {
-		x: u * u * u * p1.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p2.x,
-		y: u * u * u * p1.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p2.y,
-	};
-}
-
 // Platane's snake4 starts just above the grid, head on the left, body trailing right.
 function solverHeads(weeks, levelOf, todayISO) {
 	if (solverHeads.cache) return solverHeads.cache;
@@ -237,109 +225,7 @@ function solverHeads(weeks, levelOf, todayISO) {
 	return solverHeads.cache;
 }
 
-// Rounded elbows of about one cell, then straight runs. Sampled as a polyline so SMIL keyPoints
-// (fractions of browser path length) land on the same centers we measure here.
-function buildSmoothPath(knots) {
-	const verts = [];
-	const knotAt = [];
-	const add = (pt, isKnot) => {
-		const x = Math.round(pt.x * 10) / 10;
-		const y = Math.round(pt.y * 10) / 10;
-		const prev = verts[verts.length - 1];
-		if (prev && prev.x === x && prev.y === y) {
-			if (isKnot) knotAt.push(verts.length - 1);
-			return;
-		}
-		verts.push({ x, y });
-		if (isKnot) knotAt.push(verts.length - 1);
-	};
-	for (let i = 0; i < knots.length - 1; i++) {
-		const p0 = knots[Math.max(0, i - 1)];
-		const p1 = knots[i];
-		const p2 = knots[i + 1];
-		const p3 = knots[Math.min(knots.length - 1, i + 2)];
-		const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 0.01;
-		const steps = Math.max(8, Math.ceil(dist / 2.2));
-		const maxH = Math.min(CELL * 0.52, dist * 0.42);
-		const bisector = (ax, ay, bx, by) => {
-			const al = Math.hypot(ax, ay) || 1;
-			const bl = Math.hypot(bx, by) || 1;
-			let x = ax / al + bx / bl;
-			let y = ay / al + by / bl;
-			const l = Math.hypot(x, y);
-			if (l < 0.25) return { x: bx / bl, y: by / bl };
-			return { x: x / l, y: y / l };
-		};
-		const t1 = bisector(p1.x - p0.x, p1.y - p0.y, p2.x - p1.x, p2.y - p1.y);
-		const t2 = bisector(p2.x - p1.x, p2.y - p1.y, p3.x - p2.x, p3.y - p2.y);
-		const c1 = { x: p1.x + t1.x * maxH, y: p1.y + t1.y * maxH };
-		const c2 = { x: p2.x - t2.x * maxH, y: p2.y - t2.y * maxH };
-		for (let s = 0; s < steps; s++) {
-			add(s === 0 ? p1 : cubicAt(p1, c1, c2, p2, s / steps), s === 0);
-		}
-	}
-	add(knots[knots.length - 1], true);
-	const knotLen = [];
-	let total = 0;
-	let cursor = 0;
-	for (let i = 0; i < verts.length; i++) {
-		if (i > 0) total += Math.hypot(verts[i].x - verts[i - 1].x, verts[i].y - verts[i - 1].y);
-		while (knotAt[cursor] === i) {
-			knotLen.push(total);
-			cursor++;
-		}
-	}
-	const d = verts.map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join('');
-	return { d, total, knotLen, verts, knotAt };
-}
-
-// Same numbers that get written into animateMotion. keyTimes are fractions of the cycle.
-function quantizeMotion(rawTimes, rawPoints) {
-	const keyTimes = rawTimes.slice();
-	const keyPoints = rawPoints.slice();
-	keyTimes.push(1);
-	keyPoints.push(keyPoints[keyPoints.length - 1]);
-	for (let i = 1; i < keyTimes.length; i++) {
-		if (!(keyTimes[i] > keyTimes[i - 1])) keyTimes[i] = Math.min(1, keyTimes[i - 1] + 0.00002);
-	}
-	keyTimes[keyTimes.length - 1] = 1;
-	for (let i = 0; i < keyTimes.length; i++) {
-		keyTimes[i] = Number(keyTimes[i].toFixed(5));
-		keyPoints[i] = Number(keyPoints[i].toFixed(5));
-		if (i > 0 && keyTimes[i] <= keyTimes[i - 1]) keyTimes[i] = Math.min(1, Number((keyTimes[i - 1] + 0.00002).toFixed(5)));
-	}
-	keyTimes[keyTimes.length - 1] = 1;
-	return { keyTimes, keyPoints };
-}
-
-function pointOnMotion(verts, cum, keys, u) {
-	const { keyTimes, keyPoints } = keys;
-	const total = cum[cum.length - 1] || 1;
-	let i = 1;
-	while (i < keyTimes.length - 1 && keyTimes[i] < u) i++;
-	const t0 = keyTimes[i - 1];
-	const t1 = keyTimes[i];
-	const span = t1 - t0;
-	const f = span <= 0 ? 0 : Math.min(1, Math.max(0, (u - t0) / span));
-	const s = (keyPoints[i - 1] + (keyPoints[i] - keyPoints[i - 1]) * f) * total;
-	if (s <= 0) return verts[0];
-	if (s >= total) return verts[verts.length - 1];
-	let lo = 0;
-	let hi = cum.length - 1;
-	while (lo + 1 < hi) {
-		const mid = (lo + hi) >> 1;
-		if (cum[mid] < s) lo = mid;
-		else hi = mid;
-	}
-	const edge = cum[hi] - cum[lo] || 1;
-	const g = (s - cum[lo]) / edge;
-	return {
-		x: verts[lo].x + (verts[hi].x - verts[lo].x) * g,
-		y: verts[lo].y + (verts[hi].y - verts[lo].y) * g,
-	};
-}
-
-function forest({ weeks, year, total }, themeName) {
+function forest({ weeks, year, total }, themeName, debug = false) {
 	const theme = THEMES[themeName];
 	const cols = weeks.length;
 	const width = Math.round((CENTER0 + (cols - 1) * CELL + 13 / 2 + (CENTER0 - 13 / 2)) * 10) / 10;
@@ -353,162 +239,50 @@ function forest({ weeks, year, total }, themeName) {
 		if (!cache.has(count)) cache.set(count, levelFor(count, positive));
 		return cache.get(count);
 	};
-
 	const cx = (col) => CENTER0 + col * CELL;
 	const groundY = (row) => GROUND0 + row * CELL;
-	// The <use> sits so the symbol's shadow (y 18.55 of 20) lands on the ground and the box is
-	// centered on cx. The cell center is that same box center for a cell-sized tree, so the
-	// snake and every tree share one grid.
-	const SHADOW = 18.55 / 20;
-	const cellX = cx;
-	const cellY = (row) => groundY(row) - CELL * (SHADOW - 0.5);
+	const cellY = (row) => groundY(row) - CELL * (18.55 / 20 - 0.5);
 	const todayISO = new Date().toISOString().slice(0, 10);
 	const solved = solverHeads(weeks, levelOf, todayISO);
-	const treeAt = new Set(solved.trees.map((tree) => `${tree.x},${tree.y}`));
-	const place = (cell) => ({ x: cellX(cell.x), y: cellY(cell.y), col: cell.x, row: cell.y });
-	const knots = solved.heads.map(place);
-	const last = knots[knots.length - 1];
-	knots.push({ x: last.x, y: cellY(solved.heads[solved.heads.length - 1].y - 7), col: last.col, row: -9 });
-	const firstEat = new Set();
-	const kind = solved.heads.slice(1).map((cell, i) => {
-		const prev = solved.heads[i];
-		const ax = cell.x - prev.x;
-		const ay = cell.y - prev.y;
-		const bx = i ? prev.x - solved.heads[i - 1].x : ax;
-		const by = i ? prev.y - solved.heads[i - 1].y : ay;
-		const turn = ax * bx + ay * by === 0;
-		const inside = cell.x >= 0 && cell.y >= 0 && cell.x < cols && cell.y < 7;
-		const key = `${cell.x},${cell.y}`;
-		if (inside && treeAt.has(key) && !firstEat.has(key)) {
-			firstEat.add(key);
-			return turn ? 'tree-turn' : 'tree';
-		}
-		if (!inside) return turn ? 'out-turn' : 'out';
-		return turn ? 'empty-turn' : 'empty';
+	const path = [];
+	for (const head of solved.heads) {
+		const prev = path[path.length - 1];
+		if (prev && prev.col === head.x && prev.row === head.y) continue;
+		path.push({ col: head.x, row: head.y, x: cx(head.x), y: cellY(head.y) });
+	}
+	const steps = path.length - 1;
+	const travel = steps * STEP;
+	const regrowAt = travel + HOLD;
+	const cycle = regrowAt + REGROW_DUR;
+	const firstIndex = new Map();
+	path.forEach((cell, index) => {
+		const key = `${cell.col},${cell.row}`;
+		if (!firstIndex.has(key)) firstIndex.set(key, index);
 	});
-	kind.push('exit');
-	const curve = buildSmoothPath(knots);
-	const pathLen = curve.total || 1;
-	if (curve.knotLen.length !== knots.length) {
-		throw new Error(`path knots ${knots.length} != lengths ${curve.knotLen.length}`);
-	}
-	const weightOf = (segmentKind) => {
-		if (segmentKind === 'tree' || segmentKind === 'tree-turn') return segmentKind === 'tree-turn' ? 1.25 : 1;
-		if (segmentKind === 'empty-turn') return 0.2;
-		if (segmentKind === 'empty') return 0.1;
-		if (segmentKind === 'out-turn') return 0.14;
-		if (segmentKind === 'out') return 0.07;
-		return 0;
-	};
-	const weights = kind.map(weightOf);
-	const treeVisits = kind.filter((segmentKind) => segmentKind === 'tree' || segmentKind === 'tree-turn').length;
-	const flex = weights.reduce((sum, w) => sum + w, 0) || 1;
-	const flexBudget = Math.max(0.5, EAT - EXIT_TIME - LEAD_TIME - DWELL * treeVisits);
-	const times = [LEAD_TIME];
-	const incoming = [0];
-	let clock = LEAD_TIME;
-	for (let i = 0; i < kind.length; i++) {
-		const dur = kind[i] === 'exit' ? EXIT_TIME : (weights[i] / flex) * flexBudget;
-		clock += dur;
-		times.push(clock);
-		incoming.push(dur);
-		if (kind[i] === 'tree' || kind[i] === 'tree-turn') clock += DWELL;
-	}
-	if (Math.abs(clock - EAT) > 0.08) {
-		throw new Error(
-			`route clock ${clock.toFixed(2)} != eat ${EAT} visits ${treeVisits} flex ${flexBudget.toFixed(2)} kinds ${kind.length}`,
-		);
-	}
-	// Pad the exit so the head has left before the empty hold, without shifting eat times.
-	const motion = [{ s: curve.knotLen[0], t: 0 }];
-	solved.heads.forEach((cell, i) => {
-		const s = curve.knotLen[i];
-		motion.push({ s, t: times[i] });
-		if (i > 0 && (kind[i - 1] === 'tree' || kind[i - 1] === 'tree-turn')) {
-			motion.push({ s, t: times[i] + DWELL });
-		}
-	});
-	motion.push({ s: curve.knotLen[knots.length - 1], t: times[times.length - 1] });
-	// The head's on-screen position is this animateMotion spec: linear keyTimes/keyPoints
-	// along the polyline. Eat times are sampled from THAT, not from the solver step clock.
-	const cum = [0];
-	for (let i = 1; i < curve.verts.length; i++) {
-		cum.push(cum[i - 1] + Math.hypot(curve.verts[i].x - curve.verts[i - 1].x, curve.verts[i].y - curve.verts[i - 1].y));
-	}
-	const routeLen = cum[cum.length - 1] || 1;
-	const headKeys = quantizeMotion(
-		motion.map((key) => key.t / CYCLE),
-		motion.map((key) => key.s / routeLen),
-	);
-	const headAt = (time) => pointOnMotion(curve.verts, cum, headKeys, time / CYCLE);
-	const arrival = new Map();
-	const arrivals = [];
-	let worst = 0;
 	for (const tree of solved.trees) {
-		const point = place(tree);
-		let bestT = 0;
-		let bestD = Infinity;
-		for (let frame = 0; frame <= Math.round(EAT * 60); frame++) {
-			const time = frame / 60;
-			const pos = headAt(time);
-			const dist = Math.hypot(pos.x - point.x, pos.y - point.y);
-			if (dist < bestD) {
-				bestD = dist;
-				bestT = time;
-			}
-		}
-		if (bestD > 6) {
-			throw new Error(`head never reaches tree ${tree.x},${tree.y} (closest ${bestD.toFixed(1)}px)`);
-		}
-		worst = Math.max(worst, bestD);
-		arrival.set(`${tree.x}:${tree.y}`, { at: bestT, incoming: 0.08 });
-		arrivals.push({ t: bestT, x: point.x, y: point.y, col: tree.x, row: tree.y, date: tree.date });
-	}
-	forest.headSync = { worst: worst.toFixed(2), trees: arrivals.length };
-	const spent = {};
-	for (let i = 0; i < kind.length; i++) spent[kind[i]] = (spent[kind[i]] || 0) + (times[i + 1] - times[i]);
-	const filled = arrivals;
-	const emptyCenters = [];
-	for (let col = 0; col < cols; col++) {
-		for (let row = 0; row < 7; row++) {
-			const day = weeks[col][row];
-			if (!day || day.count > 0 || day.date > todayISO) continue;
-			emptyCenters.push({ x: cellX(col), y: cellY(row) });
+		if (!firstIndex.has(`${tree.x},${tree.y}`)) {
+			throw new Error(`solver path misses tree ${tree.x},${tree.y}`);
 		}
 	}
-	const nearest = (x, y, points) => {
-		let best = 1e9;
-		for (const p of points) {
-			const dx = p.x - x;
-			const dy = p.y - y;
-			const d2 = dx * dx + dy * dy;
-			if (d2 < best) best = d2;
-		}
-		return Math.sqrt(best);
-	};
-	let offFilled = 0;
-	let onEmpty = 0;
-	let measured = 0;
-	for (let i = 0; i < kind.length; i++) {
-		if (kind[i] === 'exit') continue;
-		const dt = times[i + 1] - times[i];
-		const from = curve.knotAt[i];
-		const to = curve.knotAt[i + 1];
-		const span = Math.max(1, to - from);
-		for (let s = 0; s <= 4; s++) {
-			const v = curve.verts[from + Math.round((span * s) / 4)];
-			const share = dt / 5;
-			measured += share;
-			if (nearest(v.x, v.y, filled) > 12) offFilled += share;
-			if (nearest(v.x, v.y, emptyCenters) < 6.5) onEmpty += share;
-		}
-	}
-	forest.audit = { offFilled, onEmpty, measured };
-	forest.snakeEnd = `${arrivals[0].col}:${arrivals[0].row}->${arrivals.at(-1).col}:${arrivals.at(-1).row}`;
-	forest.route = { arrivals, pathLen, knots: knots.length, spent, trees: solved.trees.length };
+	const eatAt = (col, row) => firstIndex.get(`${col},${row}`) * STEP;
 
+	const keyTimes = path.map((_, index) => (index * STEP) / cycle);
+	keyTimes.push(1);
+	const headPoints = path.map((_, index) => index / steps);
+	headPoints.push(1);
+	for (let i = 1; i < keyTimes.length; i++) {
+		if (keyTimes[i] <= keyTimes[i - 1]) keyTimes[i] = Math.min(1, keyTimes[i - 1] + 1e-6);
+	}
+	keyTimes[keyTimes.length - 1] = 1;
+	const keyTimeAttr = keyTimes.map((value) => value.toFixed(6)).join(';');
+	const route = path.map((cell, index) => `${index ? 'L' : 'M'}${n1(cell.x)},${n1(cell.y)}`).join('');
+	const motion = (points) =>
+		`<animateMotion dur="${cycle}s" repeatCount="indefinite" calcMode="linear" keyPoints="${points}" keyTimes="${keyTimeAttr}" path="${route}"/>`;
+
+	const pct = (time) => ((time / cycle) * 100).toFixed(4);
 	let stubs = '';
 	let trees = '';
+	let flashes = '';
 	const frames = [];
 	let eaten = 0;
 	weeks.forEach((week, col) => {
@@ -520,73 +294,76 @@ function forest({ weeks, year, total }, themeName) {
 			const level = levelOf(day.count);
 			const size = LEVELS[level].size;
 			const y = ground - size * (18.55 / 20);
-			const hit = arrival.get(`${col}:${row}`);
-			if (hit == null) {
+			const index = firstIndex.get(`${col},${row}`);
+			if (index == null) {
 				trees += `<use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title></use>`;
-			} else {
-			// Scale hits 0 at the solver arrival, and the shrink fits inside the step that
-			// lands on this cell, so a tree never starts vanishing while the head is still elsewhere.
-			const at = hit.at;
-			const shrink = 0.02;
-			const regrow = CYCLE * REGROW_AT + (col / Math.max(1, cols - 1)) * CYCLE * REGROW_SPAN + (6 - row) * 0.028;
-			const marks = [Math.max(0, at - shrink), at, regrow, regrow + 0.38, regrow + 0.75].map((t) => (t / CYCLE) * 100);
-			for (let i = 0; i < marks.length; i++) {
-				if (marks[i] <= (i ? marks[i - 1] : 0)) marks[i] = (i ? marks[i - 1] : 0) + 0.05;
+				return;
 			}
-			const [a, b, c, d, e] = marks.map((p) => p.toFixed(2));
-			const name = `e${eaten++}`;
+			const at = index * STEP;
+			const name = `e${eaten}`;
 			const around = (scale) =>
 				`translate(${n1(cx(col))}px,${n1(ground)}px) scale(${scale}) translate(-${n1(cx(col))}px,-${n1(ground)}px)`;
+			const hide = debug ? at + STEP * 0.45 : at;
+			const show = Math.max(0, hide - STEP * 0.08);
 			frames.push(
-				`@keyframes ${name}{0%,${a}%{transform:${around(1)}}${b}%,${c}%{transform:${around(0)}}${d}%{transform:${around(1.15)}}${e}%,100%{transform:${around(1)}}}`,
+				`@keyframes ${name}{0%,${pct(show)}%{transform:${around(1)}}${pct(hide)}%,${pct(regrowAt)}%{transform:${around(0)}}${pct(regrowAt + 0.35)}%{transform:${around(1.12)}}${pct(regrowAt + REGROW_DUR)}%,100%{transform:${around(1)}}}`,
 			);
-			trees += `<g style="animation:${name} ${CYCLE}s linear infinite"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title><use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"/></g>`;
+			trees += `<g style="animation:${name} ${cycle}s linear infinite"><title>${day.date}: ${fmt(day.count)} ${day.count === 1 ? 'contribution' : 'contributions'}</title><use href="#t${level}" x="${n1(cx(col) - size / 2)}" y="${n1(y)}" width="${n1(size)}" height="${n1(size)}"/></g>`;
+			if (debug) {
+				const flash = `f${eaten}`;
+				frames.push(
+					`@keyframes ${flash}{0%,${pct(Math.max(0, at - STEP * 0.08))}%{opacity:0}${pct(at)}%{opacity:1}${pct(hide)}%,100%{opacity:0}}`,
+				);
+				flashes += `<rect x="${n1(cx(col) - 6)}" y="${n1(cellY(row) - 6)}" width="12" height="12" fill="#ff1744" opacity="0" style="animation:${flash} ${cycle}s linear infinite"/>`;
 			}
+			eaten++;
 		});
 	});
 
-	// Overlapping circles on the same path, a fixed distance apart, so the body is one tapering
-	// snake. Tail is painted first; the head is last, largest, and has zero lag.
-	const spacing = 4.15;
-	const beadCount = 14;
-	const keyTimes = headKeys.keyTimes.map((v) => v.toFixed(5)).join(';');
-	const eatShare = EAT / CYCLE;
-	const fadeIn = 0.008;
-	const fadeOut = Math.max(fadeIn + 0.01, (EAT - EXIT_TIME) / CYCLE);
-	const opacityTimes = [0, fadeIn * 0.35, fadeIn, fadeOut, eatShare, 1];
-	for (let i = 1; i < opacityTimes.length; i++) {
-		if (opacityTimes[i] <= opacityTimes[i - 1]) opacityTimes[i] = Math.min(1, opacityTimes[i - 1] + 0.0004);
-	}
-	opacityTimes[opacityTimes.length - 1] = 1;
-	const opacityAttr = `values="0;0;1;1;0;0" keyTimes="${opacityTimes.map((v) => v.toFixed(5)).join(';')}"`;
-	const path = curve.d;
-	const beads = Array.from({ length: beadCount }, (_, i) => {
-		const t = i / (beadCount - 1);
-		const lag = (beadCount - 1 - i) * spacing;
-		const pts = i === beadCount - 1
-			? headKeys.keyPoints
-			: [...motion.map((key) => Number((Math.max(0, key.s - lag) / routeLen).toFixed(5))), Number((Math.max(0, motion[motion.length - 1].s - lag) / routeLen).toFixed(5))];
+	const beadCount = 8;
+	const beads = Array.from({ length: beadCount }, (_, bead) => {
+		const t = bead / (beadCount - 1);
+		const lag = beadCount - 1 - bead;
+		const points = path.map((_, index) => Math.max(0, index - lag) / steps);
+		points.push(1);
 		return {
-			r: n1(2.7 + t * 3.05),
-			fill: i === beadCount - 1 ? '#3ee25f' : `hsl(${(122 - t * 10).toFixed(0)}, 64%, ${(76 - t * 30).toFixed(0)}%)`,
-			keyPoints: pts.map((p) => Number(p).toFixed(5)).join(';'),
+			r: n1(2.6 + t * 3.2),
+			fill: bead === beadCount - 1 ? '#3ee25f' : `hsl(${(122 - t * 10).toFixed(0)},64%,${(76 - t * 30).toFixed(0)}%)`,
+			points: points.map((value) => value.toFixed(6)).join(';'),
 		};
 	});
+	const fadeOut = (travel / cycle).toFixed(6);
 	const snake = beads
 		.map(
 			(bead) =>
-				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.14" stroke-width="0.55" cx="0" cy="0" opacity="0"><animate attributeName="opacity" ${opacityAttr} dur="${CYCLE}s" repeatCount="indefinite" calcMode="linear"/><animateMotion dur="${CYCLE}s" repeatCount="indefinite" calcMode="linear" keyPoints="${bead.keyPoints}" keyTimes="${keyTimes}"><mpath href="#route"/></animateMotion></circle>`,
+				`<circle r="${bead.r}" fill="${bead.fill}" stroke="${theme.ink}" stroke-opacity="0.14" stroke-width="0.55" cx="0" cy="0"><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;${fadeOut};${Math.min(1, Number(fadeOut) + 0.01).toFixed(6)};1" dur="${cycle}s" repeatCount="indefinite" calcMode="linear"/>${motion(bead.points)}</circle>`,
 		)
 		.join('');
-	forest.snake = { cells: filled.length, eaten, cycle: CYCLE, eat: EAT };
+	const outline = debug
+		? `<rect x="${n1(-CELL / 2)}" y="${n1(-CELL / 2)}" width="${CELL}" height="${CELL}" fill="none" stroke="#00e5ff" stroke-width="2.4">${motion(headPoints.map((value) => value.toFixed(6)).join(';'))}</rect>`
+		: '';
+
+	forest.cycle = cycle;
+	forest.route = {
+		cells: path.length,
+		trees: solved.trees.length,
+		step: STEP,
+		travel,
+		arrivals: solved.trees.map((tree) => ({
+			col: tree.x,
+			row: tree.y,
+			t: eatAt(tree.x, tree.y),
+			x: cx(tree.x),
+			y: cellY(tree.y),
+		})),
+	};
 
 	const label = `${fmt(total)} contributions in ${year}`;
-	const defs = LEVELS.map((level, i) => (level ? treeSymbol(i) : '')).join('');
+	const defs = LEVELS.map((level, index) => (level ? treeSymbol(index) : '')).join('');
 	return `<svg xmlns="http://www.w3.org/2000/svg" width="${n1(width)}" height="${CARD_H}" viewBox="0 0 ${n1(width)} ${CARD_H}" font-family="${FONT}" role="img" aria-label="${esc(label)}">
   <title>${esc(label)}</title>
   <defs>
     ${defs}
-    <path id="route" d="${path}" fill="none"/>
     <clipPath id="card"><rect width="${n1(width)}" height="${CARD_H}" rx="${CARD_R}"/></clipPath>
     <style>
       text { font-variant-numeric: tabular-nums; }
@@ -598,7 +375,9 @@ function forest({ weeks, year, total }, themeName) {
   <g clip-path="url(#card)">
     ${stubs}
     ${trees}
+    ${flashes}
     ${snake}
+    ${outline}
     <text x="${LABEL_X}" y="${LABEL_Y}" font-size="16" fill="${theme.ink}">${esc(label)}</text>
   </g>
   <rect x=".5" y=".5" width="${n1(width - 1)}" height="${CARD_H - 1}" rx="${CARD_R - 0.5}" fill="none" stroke="${theme.stroke}" stroke-opacity="${theme.strokeOpacity}"/>
@@ -651,13 +430,9 @@ for (const theme of ['light', 'dark']) {
 		await writeFile(`${OUT}/${social.file}-${theme}.svg`, pill(social, theme));
 	}
 }
+await writeFile(`${OUT}/forest-debug.svg`, forest({ total, weeks, year }, 'light', true));
+await writeFile(`${OUT}/snake-debug.json`, JSON.stringify({ cycle: forest.cycle, ...forest.route }));
 const trees = weeks.flat().filter((day) => day && day.count > 0).length;
-const spent = Object.fromEntries(Object.entries(forest.route.spent).map(([key, value]) => [key, +value.toFixed(2)]));
-await writeFile(
-	`${OUT}/snake-debug.json`,
-	JSON.stringify({ arrivals: forest.route.arrivals, spent, cycle: CYCLE, eat: EAT, trees: forest.route.trees }),
-);
 console.log(
-	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees, snake eats ${forest.route.trees} through ${forest.snakeEnd}, head within ${forest.headSync.worst}px, path ${Math.round(forest.route.pathLen)}px, off-tree ${forest.audit.offFilled.toFixed(2)}s, on-empty ${forest.audit.onEmpty.toFixed(2)}s of ${forest.audit.measured.toFixed(1)}s`,
-	spent,
+	`Drew ${LOGIN}: ${fmt(total)} contributions in ${year}, ${trees} trees on a ${forest.route.cells}-cell path, step ${forest.route.step}s, travel ${forest.route.travel.toFixed(2)}s, cycle ${forest.cycle.toFixed(2)}s`,
 );
