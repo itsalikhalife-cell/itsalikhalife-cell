@@ -10,7 +10,7 @@
 
 [ceokhalifa.com](https://www.ceokhalifa.com) · [X](https://x.com/ceokhalife) · [Instagram](https://www.instagram.com/ceokhalifa/)
 
-- **Co-founder @ [Influogen](https://www.influogen.com/):** a talent agency managing 80+ creators globally.
+- **Co-founder @ [Influogen](https://www.influogen.com/):** a talent agency managing 113+ creators globally.
 - **Co-founder @ [FunFit](https://www.instagram.com/funfitapp/):** a gamified fitness app with 16,000+ downloads in its first three months.
 - **[The Trader Signal](https://thetradersignal.com/):** a fully transparent AI trading book with 12 agents debating every trade.
 
