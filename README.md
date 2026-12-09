@@ -13,7 +13,7 @@
 - **Co-founder @ [Influogen](https://www.influogen.com/):** a talent agency managing 113+ creators globally.
 - **Co-founder @ [FunFit](https://www.instagram.com/funfitapp/):** a gamified fitness app with 16,000+ downloads in its first three months.
 - **[The Trader Signal](https://thetradersignal.com/):** a fully transparent AI trading book with 12 agents debating every trade.
-
+Earlier between 2024-2025 i worked and scaled creators like: [Nima Yamini](https://www.instagram.com/nimayamini/), [Alex Saliba](https://www.instagram.com/alexsaliba/)
 **🎮 My Latest project was helping [Arab](https://www.youtube.com/@Arab) with the [GTA6IRL.COM](https://gta6irl.com/) Launch** - 72M views between Nov 19 and Dec 6, 2026.
 
 [![Why I Spent $400,000 to Play Grand Theft Auto VI](https://i.ytimg.com/vi/bdQQSzAVGGA/hqdefault.jpg)](https://youtu.be/bdQQSzAVGGA)
