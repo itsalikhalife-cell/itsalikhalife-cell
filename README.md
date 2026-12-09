@@ -22,8 +22,8 @@ Most of my work lives in private repos, here's some of what I built:
 
 - **[Play World Map](https://playworldmap.com/):** a real-world, map-based game with its own API, world builder, and early-access site.
 - **[Khalife Medical Center](https://www.khalifemedicalcenter.com/en):** website and digital presence for the medical center.
-- **[Taboo Mini Apps](https://miniapps.taboo.tv/):** a suite of mini apps for the Taboo clipping community.
-- **Taboo TV / Taboo Support:** a fully automated support system for 2 large clipping communities.
+- **[Taboo Mini Apps](https://miniapps.taboo.tv/):** a suite of mini apps for Arab and Taboo clipping communities.
+- **Taboo TV / Taboo Support:** a fully automated discord support bot system for 2 large clipping communities.
 - **[Taboo Editor](https://editor.taboo.tv/):** an internal editing platform for a clipping community.
 - **Klibbr & Taboo Intel:** Discord bots that give community owners live insight into growth, activity, and overall server health.
 - **Arab Clipping:** bots and tools powering the Arab clipping community/server.
