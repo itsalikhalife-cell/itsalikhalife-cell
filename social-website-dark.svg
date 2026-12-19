@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="167" height="36" viewBox="0 0 167 36" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-label="ceokhalifa.com">
+  <title>ceokhalifa.com</title>
+  <a href="https://www.ceokhalifa.com">
+    <rect x=".5" y=".5" width="166" height="35" rx="17.5" fill="#111821" stroke="#ffffff" stroke-opacity="0.08"/>
+    <svg x="12" y="10" width="16" height="16" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="8.6" fill="none" stroke="#eef3f6" stroke-width="1.8"/>
+    <ellipse cx="12" cy="12" rx="3.7" ry="8.6" fill="none" stroke="#eef3f6" stroke-width="1.8"/>
+    <path d="M3.5 12h17M5.1 7.7h13.8M5.1 16.3h13.8" fill="none" stroke="#eef3f6" stroke-width="1.8" stroke-linecap="round"/>
+  </svg>
+    <text x="36" y="23" font-size="14" font-weight="600" fill="#eef3f6">ceokhalifa.com</text>
+  </a>
+</svg>
